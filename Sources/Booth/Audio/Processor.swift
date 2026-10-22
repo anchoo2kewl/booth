@@ -46,7 +46,14 @@ enum Processor {
         var x = buf.samples
 
         if s.inputGainDb != 0 { DSP.applyGain(&x, db: s.inputGainDb) }
+        if s.autoGainEnabled, let speech = DSP.blockLevels(x, fs: fs).percentile(0.95) {
+            DSP.applyGain(&x, db: max(-20, min(s.autoGainMaxDb, s.autoGainTargetDb - speech)))
+        }
 
+        if s.toneRemovalEnabled {
+            try step(0.03, "Removing whine and hum")
+            DSP.removeTones(&x, fs: fs, tones: DSP.findTones(x, fs: fs, minExcessDb: s.toneMinExcessDb))
+        }
         if s.enhancer == .deepFilterNet {
             try step(0.05, "Enhancing (DeepFilterNet)")
             x = try deepFilter(x, attenDb: s.enhanceAttenDb)
@@ -63,7 +70,15 @@ enum Processor {
         }
         if s.gateEnabled {
             try step(0.72, "Gate")
-            DSP.gate(&x, fs: fs, thresholdDb: s.gateThresholdDb, rangeDb: s.gateRangeDb, releaseMs: s.gateReleaseMs)
+            var thr = s.gateThresholdDb
+            if s.gateAuto {
+                let levels = DSP.blockLevels(x, fs: fs)
+                if let floor = levels.percentile(0.1), let speech = levels.percentile(0.95) {
+                    // The gate follows sample peaks, which ride ~6 dB over the RMS these levels are measured in.
+                    thr = min(floor + s.gateAboveFloorDb + 6, speech - 15)
+                }
+            }
+            DSP.gate(&x, fs: fs, thresholdDb: thr, rangeDb: s.gateRangeDb, releaseMs: s.gateReleaseMs)
         }
         if s.eqEnabled {
             try step(0.76, "EQ")

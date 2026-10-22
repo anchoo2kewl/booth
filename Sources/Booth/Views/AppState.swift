@@ -30,7 +30,8 @@ final class AppState: ObservableObject {
     @Published var channel = UserDefaults.standard.integer(forKey: "channel") {
         didSet { UserDefaults.standard.set(channel, forKey: "channel"); restartMonitor() }
     }
-    @Published var levelDb: Double = -90
+    let meterModel = MeterModel()
+    let micTest = MicTest()
     private var recorder: Recorder?
 
     // MARK: Projects
@@ -38,6 +39,7 @@ final class AppState: ObservableObject {
     @Published var scripts: [URL] = []
     @Published var projectIDs: Set<String> = []
     @Published var project: Project?
+    @Published var presetName = "SM57"
     private var seenStamp: Date?
     private var saveTask: Task<Void, Never>?
 
@@ -94,7 +96,8 @@ final class AppState: ObservableObject {
     // MARK: - Devices
 
     func refreshDevices() {
-        devices = Devices.inputs()
+        let found = Devices.inputs()
+        if found != devices { devices = found }
         if !devices.contains(where: { $0.uid == deviceUID }) {
             let def = Devices.defaultInputID()
             deviceUID = devices.first(where: { $0.id == def })?.uid ?? devices.first?.uid ?? ""
@@ -106,7 +109,7 @@ final class AppState: ObservableObject {
     var device: InputDevice? { devices.first { $0.uid == deviceUID } }
 
     private func restartMonitor() {
-        guard recording == nil else { return }
+        guard recording == nil, !micTest.isRecording else { return }
         recorder?.stopMonitoring()
         recorder = nil
         guard let d = device else { return }
@@ -120,10 +123,7 @@ final class AppState: ObservableObject {
     }
 
     private func meter() {
-        guard let r = recorder else { levelDb = -90; return }
-        let db = DSP.gainToDb(r.takePeak())
-        // Fast attack, slow fall.
-        levelDb = db > levelDb ? db : max(db, levelDb - 1.5)
+        meterModel.update(recorder.map { DSP.gainToDb($0.takePeak()) } ?? -90)
     }
 
     // MARK: - Scripts & projects
@@ -169,6 +169,7 @@ final class AppState: ObservableObject {
 
     func show(_ p: Project) {
         project = p
+        presetName = p.preset
         seenStamp = ProjectStore.modified(p.id)
         UserDefaults.standard.set(p.id, forKey: "lastProject")
         selectedLine = p.lines.first?.n
@@ -183,6 +184,10 @@ final class AppState: ObservableObject {
         if let seen = seenStamp, m <= seen { return }
         seenStamp = m
         if let fresh = ProjectStore.load(p.id) {
+            // A touch without a change (or our own save) must not republish: that re-lays out the whole window.
+            let enc = JSONEncoder()
+            enc.outputFormatting = .sortedKeys
+            if let x = try? enc.encode(fresh), let y = try? enc.encode(p), x == y { return }
             let compositeChanged = fresh.passes != p.passes
             project = fresh
             recomputeFit()
@@ -215,7 +220,8 @@ final class AppState: ObservableObject {
 
     func recomputeFit() {
         guard let p = project else { fits = [:]; return }
-        fits = Dictionary(uniqueKeysWithValues: ProjectStore.fit(p).map { ($0.n, $0) })
+        let new = Dictionary(uniqueKeysWithValues: ProjectStore.fit(p).map { ($0.n, $0) })
+        if new != fits { fits = new }
     }
 
     func setText(_ text: String, line n: Int) {
@@ -301,7 +307,7 @@ final class AppState: ObservableObject {
 
     private func tick(_ t: Double) {
         guard t.isFinite else { return }
-        time = t
+        if t != time { time = t }
         if let r = recording {
             if t >= r.stopAt { stop() }
             return
@@ -340,8 +346,9 @@ final class AppState: ObservableObject {
     }
 
     private func record(kind: Pass.Kind, range: ClosedRange<Double>, label: String, line: Int?, words: ClosedRange<Int>?) {
-        guard recording == nil, let p = project else { return }
+        guard recording == nil, !micTest.isRecording, let p = project else { return }
         guard let rec = recorder else { message = "No microphone selected"; return }
+        micTest.stopPlayback()
         player.pause(); playing = false; stopPlaybackAt = nil
         let playFrom = kind == .full ? 0 : max(0, range.lowerBound - preroll)
         let stopAt = kind == .full ? p.videoDuration - 0.02 : min(p.videoDuration - 0.02, range.upperBound + 0.6)
@@ -479,6 +486,20 @@ final class AppState: ObservableObject {
             persist()
         }
     }
+
+    // MARK: - Mic test
+
+    private var currentPreset: Preset { Preset.all.first { $0.name == presetName } ?? Preset.all[0] }
+
+    func toggleMicTest() {
+        if micTest.isRecording { micTest.finish(preset: currentPreset); return }
+        guard recording == nil else { return }
+        guard let rec = recorder else { message = "No microphone selected"; return }
+        player.pause(); playing = false
+        micTest.start(rec, preset: currentPreset)
+    }
+
+    func reprocessMicTest() { micTest.process(preset: currentPreset) }
 
     // MARK: - Polish & export
 

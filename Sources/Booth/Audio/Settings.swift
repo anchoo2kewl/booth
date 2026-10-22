@@ -16,18 +16,31 @@ struct ChainSettings: Codable, Equatable {
     enum Enhancer: String, Codable, CaseIterable { case off, deepFilterNet }
 
     var inputGainDb = 0.0
+    /// Brings speech (95th percentile of 50 ms blocks) to `autoGainTargetDb` before any cleanup, so a quiet
+    /// recording isn't denoised at a low level and then boosted 30 dB at the end (which makes artifacts audible).
+    var autoGainEnabled = true
+    var autoGainTargetDb = -20.0
+    var autoGainMaxDb = 30.0
+
+    /// Notch out steady whine/hum/beeps found in the quiet parts of the take.
+    var toneRemovalEnabled = true
+    var toneMinExcessDb = 6.0
 
     var hpfEnabled = true
     var hpfHz = 80.0
 
-    var enhancer = Enhancer.off
+    var enhancer: Enhancer = Processor.deepFilterURL != nil ? .deepFilterNet : .off
     var enhanceAttenDb = 30.0        // DeepFilterNet attenuation limit; 100 = unlimited
 
     var denoiseEnabled = true
     var denoiseReductionDb = 14.0    // max attenuation of noise-only bins
     var denoiseStrength = 1.5        // over-subtraction factor
 
-    var gateEnabled = false
+    var gateEnabled = true
+    /// When on, the threshold sits `gateAboveFloorDb` over the measured noise floor (and at least 15 dB under speech)
+    /// instead of at the fixed `gateThresholdDb`.
+    var gateAuto = true
+    var gateAboveFloorDb = 9.0
     var gateThresholdDb = -50.0
     var gateRangeDb = 12.0
     var gateReleaseMs = 150.0
@@ -131,6 +144,7 @@ struct Preset: Identifiable, Hashable {
         }()),
         Preset(name: "Raw", summary: "Bypass everything except format conversion", settings: {
             var s = ChainSettings()
+            s.autoGainEnabled = false; s.toneRemovalEnabled = false; s.enhancer = .off; s.gateEnabled = false
             s.hpfEnabled = false; s.denoiseEnabled = false; s.eqEnabled = false
             s.deessEnabled = false; s.compEnabled = false; s.loudnessEnabled = false; s.limiterEnabled = false
             return s

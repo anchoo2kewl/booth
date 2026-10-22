@@ -441,7 +441,7 @@ enum ProjectStore {
 
     // MARK: - Fit report
 
-    struct LineFit: Codable {
+    struct LineFit: Codable, Equatable {
         var n: Int
         var start: Double
         var finish: Double

@@ -114,6 +114,22 @@ enum DSP {
         vDSP_vsmul(x, 1, &g, &x, 1, vDSP_Length(x.count))
     }
 
+    /// Sorted RMS levels (dBFS) of `blockMs` blocks, skipping digital silence (padding before a pass starts, etc.).
+    static func blockLevels(_ x: [Float], fs: Double, blockMs: Double = 50) -> [Double] {
+        let blk = max(1, Int(blockMs * 0.001 * fs))
+        var out: [Double] = []
+        x.withUnsafeBufferPointer { p in
+            var i = 0
+            while i + blk <= p.count {
+                var r: Float = 0
+                vDSP_rmsqv(p.baseAddress! + i, 1, &r, vDSP_Length(blk))
+                if r > 1e-7 { out.append(gainToDb(r)) }
+                i += blk
+            }
+        }
+        return out.sorted()
+    }
+
     static func peak(_ x: [Float]) -> Float {
         var m: Float = 0
         vDSP_maxmgv(x, 1, &m, vDSP_Length(x.count))
@@ -239,6 +255,77 @@ enum DSP {
         return result
     }
 
+    // MARK: Tone remover (whine, hum, beeps from chargers, monitors, interfaces)
+
+    struct Tone: Codable, Equatable { var freq: Double; var excessDb: Double }
+
+    /// Steady narrow peaks in the quiet parts of the take: bins that stand out from the spectrum around them in
+    /// most of the quietest frames. Voice harmonics move with pitch and never stay on one bin, so they don't count.
+    static func findTones(_ x: [Float], fs: Double, minExcessDb: Double = 6, maxTones: Int = 8) -> [Tone] {
+        let n = 8192, hop = n / 2, half = n / 2
+        guard x.count > n * 4 else { return [] }
+        var energies: [(Int, Float)] = []
+        x.withUnsafeBufferPointer { p in
+            var i = 0
+            while i + n <= p.count {
+                var e: Float = 0
+                vDSP_svesq(p.baseAddress! + i, 1, &e, vDSP_Length(n))
+                if e > 1e-10 { energies.append((i, e)) }
+                i += hop
+            }
+        }
+        guard energies.count >= 8 else { return [] }
+        energies.sort { $0.1 < $1.1 }
+        let quiet = energies.prefix(energies.count * 2 / 5)
+        let fft = RealFFT(n: n)
+        var win = [Float](repeating: 0, count: n)
+        vDSP_hann_window(&win, vDSP_Length(n), Int32(vDSP_HANN_NORM))
+        var frame = [Float](repeating: 0, count: n)
+        var re = [Float](repeating: 0, count: half), im = re
+        var db = [Double](repeating: 0, count: half), prefix = [Double](repeating: 0, count: half + 1)
+        var hits = [Int](repeating: 0, count: half), excessSum = [Double](repeating: 0, count: half)
+        let binHz = fs / Double(n)
+        let ctx = max(6, Int(150 / binHz))
+        let lo = max(3, Int(45 / binHz)), hi = min(half - ctx - 1, Int(min(15000, fs / 2 - 500) / binHz))
+        x.withUnsafeBufferPointer { p in
+            for (i, _) in quiet {
+                vDSP_vmul(p.baseAddress! + i, 1, win, 1, &frame, 1, vDSP_Length(n))
+                fft.forward(frame, &re, &im)
+                for k in 1..<half {
+                    db[k] = 10 * log10(max(Double(re[k] * re[k] + im[k] * im[k]), 1e-30))
+                    prefix[k + 1] = prefix[k] + db[k]
+                }
+                for k in lo...hi where db[k] >= db[k - 1] && db[k] > db[k + 1] {
+                    // Mean of the neighbourhood, leaving out the peak's own skirt (±2 bins).
+                    let l = max(1, k - ctx), r = k + ctx
+                    let around = (prefix[r + 1] - prefix[l]) - (prefix[k + 3] - prefix[k - 2])
+                    let excess = db[k] - around / Double(r - l + 1 - 5)
+                    if excess >= minExcessDb {
+                        // Tolerate a bin of drift either side.
+                        for j in (k - 1)...(k + 1) { hits[j] += 1; excessSum[j] += excess }
+                    }
+                }
+            }
+        }
+        let frames = Double(quiet.count)
+        var out: [Tone] = []
+        for k in (lo...hi).sorted(by: { hits[$0] > hits[$1] }) {
+            guard out.count < maxTones, Double(hits[k]) / frames >= 0.4 else { break }
+            let f = Double(k) * binHz
+            if out.contains(where: { abs($0.freq - f) < max(20, f * 0.01) }) { continue }
+            out.append(Tone(freq: f, excessDb: excessSum[k] / Double(hits[k])))
+        }
+        return out
+    }
+
+    /// Narrow notches at each tone, as deep as the tone stands out (bandwidth ~0.7% of frequency, so it can drift).
+    static func removeTones(_ x: inout [Float], fs: Double, tones: [Tone]) {
+        for t in tones {
+            let bw = min(60, max(4, t.freq * 0.007))
+            Biquad.peak(fs: fs, f: t.freq, gainDb: -min(30, t.excessDb + 3), q: t.freq / bw).process(&x)
+        }
+    }
+
     // MARK: Gate (downward expander with range)
 
     static func gate(_ x: inout [Float], fs: Double, thresholdDb: Double, rangeDb: Double, releaseMs: Double) {
@@ -330,5 +417,12 @@ enum DSP {
             let avg = Float(acc / Double(L))
             x[i] = max(-ceilG, min(ceilG, x[i] * avg))
         }
+    }
+}
+
+extension Array where Element == Double {
+    /// `q` in 0…1 of an already sorted array.
+    func percentile(_ q: Double) -> Double? {
+        isEmpty ? nil : self[Swift.min(count - 1, Swift.max(0, Int(Double(count - 1) * q)))]
     }
 }

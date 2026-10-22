@@ -2,7 +2,6 @@ import SwiftUI
 
 struct Inspector: View {
     @EnvironmentObject var state: AppState
-    @StateObject private var preset = LocalState("SM57")
 
     var body: some View {
         ScrollView {
@@ -21,8 +20,6 @@ struct Inspector: View {
             }
             .padding(14)
         }
-        .onAppear { preset.value = state.project?.preset ?? "SM57" }
-        .onChange(of: state.project?.id) { _, _ in preset.value = state.project?.preset ?? "SM57" }
     }
 
     // MARK: Selected line
@@ -137,13 +134,13 @@ struct Inspector: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Finish").font(.headline)
             HStack {
-                Picker("Preset", selection: $preset.value) {
+                Picker("Preset", selection: $state.presetName) {
                     ForEach(Preset.all) { Text($0.name).tag($0.name) }
                 }
-                Button("Process") { state.process(presetName: preset.value) }
+                Button("Process") { state.process(presetName: state.presetName) }
             }
             .disabled(!p.hasComposite || state.busy != nil)
-            Text(Preset.all.first { $0.name == preset.value }?.summary ?? "").font(.caption).foregroundStyle(.secondary)
+            Text(Preset.all.first { $0.name == state.presetName }?.summary ?? "").font(.caption).foregroundStyle(.secondary)
             if p.hasComposite && !p.processedIsCurrent {
                 Text("Processed audio is missing or older than the latest take.").font(.caption).foregroundStyle(.orange)
             }

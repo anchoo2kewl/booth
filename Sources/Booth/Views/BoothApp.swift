@@ -6,6 +6,9 @@ struct BoothApp: App {
 
     init() {
         NSApplication.shared.setActivationPolicy(.regular)
+        if let url = Bundle.main.url(forResource: "Booth", withExtension: "icns"), let icon = NSImage(contentsOf: url) {
+            NSApplication.shared.applicationIconImage = icon
+        }
         DispatchQueue.main.async { NSApplication.shared.activate(ignoringOtherApps: true) }
     }
 
@@ -138,7 +141,7 @@ struct InputPanel: View {
     @EnvironmentObject var state: AppState
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             Picker("Input", selection: $state.deviceUID) {
                 ForEach(state.devices) { Text($0.name).tag($0.uid) }
             }
@@ -147,26 +150,53 @@ struct InputPanel: View {
                     ForEach(0..<d.channelCount, id: \.self) { Text(d.channelNames[$0]).tag($0) }
                 }
             }
-            LevelMeter(db: state.levelDb)
+            LevelMeter(meter: state.meterModel)
+            MicTestPanel(test: state.micTest)
         }
         .labelsHidden()
     }
 }
 
+/// Peak meter, −60…0 dBFS, with marks at −24/−12/−6, a peak hold and a fixed-width readout
+/// (so changing digits never nudge the layout).
 struct LevelMeter: View {
-    var db: Double
+    @ObservedObject var meter: MeterModel
+    private let marks: [Double] = [-24, -12, -6]
+
+    private func x(_ db: Double, _ w: CGFloat) -> CGFloat { w * CGFloat(max(0, min(1, (db + 60) / 60))) }
+    private func color(_ db: Double) -> Color { db > -3 ? .red : db > -12 ? .yellow : .green }
+
     var body: some View {
-        GeometryReader { g in
-            let f = max(0, min(1, (db + 60) / 60))
-            ZStack(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 3).fill(.quaternary)
-                RoundedRectangle(cornerRadius: 3)
-                    .fill(db > -3 ? Color.red : db > -12 ? Color.yellow : Color.green)
-                    .frame(width: g.size.width * f)
+        HStack(spacing: 8) {
+            VStack(spacing: 2) {
+                GeometryReader { g in
+                    let w = g.size.width
+                    ZStack(alignment: .leading) {
+                        RoundedRectangle(cornerRadius: 4).fill(.quaternary)
+                        RoundedRectangle(cornerRadius: 4).fill(color(meter.db)).frame(width: x(meter.db, w))
+                        Rectangle().fill(color(meter.hold)).frame(width: 2).offset(x: max(0, x(meter.hold, w) - 2))
+                        ForEach(marks, id: \.self) { m in
+                            Rectangle().fill(Color.primary.opacity(0.35)).frame(width: 1).offset(x: x(m, w))
+                        }
+                    }
+                }
+                .frame(height: 16)
+                GeometryReader { g in
+                    ZStack(alignment: .topLeading) {
+                        ForEach(marks, id: \.self) { m in
+                            Text("\(Int(m))").font(.system(size: 9).monospacedDigit()).foregroundStyle(.tertiary)
+                                .fixedSize().position(x: x(m, g.size.width), y: 5)
+                        }
+                    }
+                }
+                .frame(height: 10)
             }
+            Text(meter.hold > -60 ? String(format: "%.0f", meter.hold) : "−∞")
+                .font(.callout.monospacedDigit().weight(.medium))
+                .foregroundStyle(meter.hold > -3 ? Color.red : .secondary)
+                .frame(width: 34, alignment: .trailing)
         }
-        .frame(height: 8)
-        .help(String(format: "Peak %.0f dBFS: aim for −12 to −6 on loud words", db))
+        .help("Peak dBFS: aim for −12 to −6 on loud words")
     }
 }
 

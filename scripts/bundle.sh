@@ -9,6 +9,10 @@ APP=.build/Booth.app
 command rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 command cp -f "$BIN" "$APP/Contents/MacOS/Booth"
+swiftc -O scripts/make-icon.swift -o .build/make-icon -sdk "$(xcrun --show-sdk-path)"
+command rm -rf .build/Booth.iconset
+.build/make-icon .build/Booth.iconset >/dev/null
+iconutil -c icns .build/Booth.iconset -o "$APP/Contents/Resources/Booth.icns"
 VERSION=$(git describe --tags --always 2>/dev/null || echo 0.1)
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -19,6 +23,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>Booth</string>
   <key>CFBundleDisplayName</key><string>Booth</string>
   <key>CFBundleExecutable</key><string>Booth</string>
+  <key>CFBundleIconFile</key><string>Booth</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.1</string>
   <key>CFBundleVersion</key><string>${VERSION}</string>
