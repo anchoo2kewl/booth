@@ -1,4 +1,4 @@
-# Booth — handoff (2026-10-22, session 3)
+# Booth — handoff (2026-10-22, session 4)
 
 ## State
 - **Builds:** `scripts/build.sh release` → `.build/release/Booth` (~18 s). SwiftPM is broken on this machine (CLT 27's PackageDescription fails to link even a one-line package), so build with swiftc. `@State` is a macro whose plugin ships only with Xcode: use `LocalState` (`Views/BoothApp.swift`) + `@StateObject` instead.
@@ -24,6 +24,11 @@
 - `fit` estimates each line from its own reference timing × (original syll ÷ edited syll) × (reader pace ÷ reference pace), so the syllable heuristic's per-line bias cancels. Estimates get the same allowance as recorded reads (`lead` 0.15 s before the cue, `overrun` 0.05 s past the finish).
 - ciso-ep1 now: only line 6 is over (0.1 s), and that's real: the reference voice starts it 0.4 s before the cue.
 
+## Session 4
+- Build was broken at the end of session 3: the `Array[safe:]` extension was missing, and `ProjectStore.range` timed out the type checker. Both fixed (`Script.swift` end; `Project.swift` range uses if/else). MCP smoke test passes again.
+- Added README.md and `scripts/install-models.sh` (whisper-cpp, ggml model, deep-filter 0.5.6 into App Support). deep-filter is now installed here.
+- First commit made (local only; no remote yet).
+
 ## Next, in order
-1. Test the GUI by ear: open ciso-ep1, record a full pass, redub a line, redub 2–3 words, check the punch edges by ear, Process, Export.
-2. README; scripts/install-models.sh (whisper model + deep-filter); git init, commit; `gh repo create anchoo2kewl/booth --public --source . --push` (confirm with the user first).
+1. Test the GUI by ear: open ciso-ep1, record a full pass, redub a line, redub 2–3 words, check the punch edges by ear, Process (try the DeepFilterNet enhancer), Export.
+2. `gh repo create anchoo2kewl/booth --public --source . --push`: waiting on the user's go-ahead.
