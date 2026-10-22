@@ -1,0 +1,220 @@
+import SwiftUI
+
+struct Inspector: View {
+    @EnvironmentObject var state: AppState
+    @StateObject private var preset = LocalState("SM57")
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                if let p = state.project, let n = state.selectedLine, let l = p.line(n) {
+                    lineSection(p, l)
+                    Divider()
+                }
+                if let p = state.project {
+                    passesSection(p)
+                    Divider()
+                    finishSection(p)
+                    Divider()
+                    prompterSection
+                }
+            }
+            .padding(14)
+        }
+        .onAppear { preset.value = state.project?.preset ?? "SM57" }
+        .onChange(of: state.project?.id) { _, _ in preset.value = state.project?.preset ?? "SM57" }
+    }
+
+    // MARK: Selected line
+
+    @ViewBuilder
+    private func lineSection(_ p: Project, _ l: ScriptLine) -> some View {
+        let fit = state.fits[l.n]
+        let timing = ProjectStore.timing(p, line: l)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Line \(l.n)").font(.headline)
+                Spacer()
+                Text("\(ScriptParser.format(l.start))–\(ScriptParser.format(l.finish))  ·  \(String(format: "%.1f s", l.window))")
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            if let fit {
+                VStack(alignment: .leading, spacing: 3) {
+                    FitBadge(fit: fit)
+                    Text(fit.note).font(.caption).foregroundStyle(.secondary)
+                    if let r = fit.reference {
+                        Text(String(format: "Reference voice takes %.1f s", r)).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            Text("Click a word, then another, to pick the words to redub.")
+                .font(.caption).foregroundStyle(.secondary)
+            FlowLayout(spacing: 4) {
+                ForEach(Array(l.words.enumerated()), id: \.offset) { i, w in
+                    let on = state.wordSel?.contains(i) ?? false
+                    Button { pick(i) } label: {
+                        Text(w)
+                            .padding(.horizontal, 5).padding(.vertical, 2)
+                            .background(on ? Color.accentColor.opacity(0.85) : Color.secondary.opacity(0.12),
+                                        in: RoundedRectangle(cornerRadius: 4))
+                            .foregroundStyle(on ? .white : .primary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(timing?.scriptTimes[safe: i].flatMap { $0 }.map { String(format: "%.2f–%.2f s", $0.s, $0.e) } ?? "Not timed yet")
+                }
+            }
+
+            HStack {
+                Button {
+                    state.redubWords()
+                } label: {
+                    Label(state.wordSel.map { "Redub \($0.count) word\($0.count == 1 ? "" : "s")" } ?? "Redub words", systemImage: "text.word.spacing")
+                }
+                .disabled(state.wordSel == nil || !p.hasComposite || state.recording != nil)
+                .help("Plays the run-up, mutes your old read under the selected words, and records just them (⇧⌘W)")
+                Button { state.redub(line: l.n) } label: { Label("Redub line", systemImage: "mic") }
+                    .disabled(state.recording != nil)
+            }
+            HStack {
+                Button { state.play(line: l.n) } label: { Label("Play line", systemImage: "play") }
+                if l.text != l.original {
+                    Button("Revert text") { state.revert(line: l.n) }
+                }
+            }
+            .disabled(state.recording != nil)
+        }
+    }
+
+    private func pick(_ i: Int) {
+        guard let sel = state.wordSel else { state.wordSel = i...i; return }
+        if sel == i...i { state.wordSel = nil }
+        // Clicking inside an existing range starts a new one there; outside, it extends the range.
+        else if sel.contains(i) { state.wordSel = i...i }
+        else { state.wordSel = min(sel.lowerBound, i)...max(sel.upperBound, i) }
+    }
+
+    // MARK: Passes
+
+    @ViewBuilder
+    private func passesSection(_ p: Project) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Takes").font(.headline)
+                Spacer()
+                if p.hasComposite {
+                    Button("Transcribe") { Task { try? await state.transcribe() } }
+                        .controlSize(.small)
+                        .help("Re-measure every line from the recording (runs automatically after each take)")
+                }
+            }
+            if p.passes.isEmpty {
+                Text("Nothing recorded yet. Record a full pass, then redub lines or words. Later takes cover earlier ones.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(p.passes.reversed()) { pass in
+                HStack(spacing: 8) {
+                    Toggle("", isOn: Binding(get: { pass.enabled }, set: { state.setPass(pass.id, enabled: $0) }))
+                        .toggleStyle(.checkbox).labelsHidden()
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(pass.label).lineLimit(1)
+                        Text("\(ScriptParser.format(pass.from))–\(ScriptParser.format(pass.to))")
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button { state.deletePass(pass.id) } label: { Image(systemName: "trash") }
+                        .buttonStyle(.borderless)
+                }
+                .disabled(state.recording != nil)
+            }
+        }
+    }
+
+    // MARK: Polish / export
+
+    @ViewBuilder
+    private func finishSection(_ p: Project) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Finish").font(.headline)
+            HStack {
+                Picker("Preset", selection: $preset.value) {
+                    ForEach(Preset.all) { Text($0.name).tag($0.name) }
+                }
+                Button("Process") { state.process(presetName: preset.value) }
+            }
+            .disabled(!p.hasComposite || state.busy != nil)
+            Text(Preset.all.first { $0.name == preset.value }?.summary ?? "").font(.caption).foregroundStyle(.secondary)
+            if p.hasComposite && !p.processedIsCurrent {
+                Text("Processed audio is missing or older than the latest take.").font(.caption).foregroundStyle(.orange)
+            }
+            HStack {
+                Button { state.exportVideo() } label: { Label("Export video…", systemImage: "film") }
+                    .disabled(!p.hasComposite || state.busy != nil)
+                Button("Save script .md") { state.saveScript() }
+                    .disabled(!p.lines.contains { $0.text != $0.original })
+                    .help("Write your edited lines back into \(URL(fileURLWithPath: p.scriptPath).lastPathComponent)")
+            }
+        }
+    }
+
+    private var prompterSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Prompter").font(.headline)
+                Spacer()
+                OpenPrompterButton().controlSize(.small)
+            }
+            HStack {
+                Text("Size").frame(width: 60, alignment: .leading)
+                Slider(value: $state.fontSize, in: 20...110)
+            }
+            HStack {
+                Text("Run-up").frame(width: 60, alignment: .leading)
+                Stepper(String(format: "%.1f s before a redub", state.preroll), value: $state.preroll, in: 0.5...6, step: 0.5)
+            }
+            Toggle("Mirror (for beam-splitter glass)", isOn: $state.mirror)
+        }
+    }
+}
+
+/// Wrapping row layout for the word chips.
+struct FlowLayout: Layout {
+    var spacing: CGFloat = 4
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rows = arrange(width: proposal.width ?? .infinity, subviews)
+        return CGSize(width: proposal.width ?? rows.map(\.width).max() ?? 0,
+                      height: rows.reduce(0) { $0 + $1.height } + spacing * CGFloat(max(0, rows.count - 1)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for row in arrange(width: bounds.width, subviews) {
+            var x = bounds.minX
+            for i in row.items {
+                let s = subviews[i].sizeThatFits(.unspecified)
+                subviews[i].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(s))
+                x += s.width + spacing
+            }
+            y += row.height + spacing
+        }
+    }
+
+    private struct Row { var items: [Int] = []; var width: CGFloat = 0; var height: CGFloat = 0 }
+
+    private func arrange(width: CGFloat, _ subviews: Subviews) -> [Row] {
+        var rows: [Row] = [Row()]
+        for i in subviews.indices {
+            let s = subviews[i].sizeThatFits(.unspecified)
+            if !rows[rows.count - 1].items.isEmpty && rows[rows.count - 1].width + spacing + s.width > width {
+                rows.append(Row())
+            }
+            var r = rows[rows.count - 1]
+            r.width += (r.items.isEmpty ? 0 : spacing) + s.width
+            r.height = max(r.height, s.height)
+            r.items.append(i)
+            rows[rows.count - 1] = r
+        }
+        return rows
+    }
+}

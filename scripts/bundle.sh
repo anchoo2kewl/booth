@@ -1,0 +1,41 @@
+#!/bin/zsh
+# Build Booth.app (ad-hoc signed) and install it to ~/Applications.
+#   scripts/bundle.sh            build, bundle, install
+#   scripts/bundle.sh --no-install   leave it at .build/Booth.app
+set -euo pipefail
+cd "${0:A:h}/.."
+BIN=$(scripts/build.sh release | tail -1)
+APP=.build/Booth.app
+command rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+command cp -f "$BIN" "$APP/Contents/MacOS/Booth"
+VERSION=$(git describe --tags --always 2>/dev/null || echo 0.1)
+cat > "$APP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>com.anshumanbiswas.booth</string>
+  <key>CFBundleName</key><string>Booth</string>
+  <key>CFBundleDisplayName</key><string>Booth</string>
+  <key>CFBundleExecutable</key><string>Booth</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>0.1</string>
+  <key>CFBundleVersion</key><string>${VERSION}</string>
+  <key>LSMinimumSystemVersion</key><string>15.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.video</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSMicrophoneUsageDescription</key><string>Booth records your voice-over from the microphone.</string>
+</dict>
+</plist>
+PLIST
+codesign --force --sign - --timestamp=none "$APP"
+if [[ ${1:-} != --no-install ]]; then
+  mkdir -p ~/Applications
+  command rm -rf ~/Applications/Booth.app
+  command cp -R "$APP" ~/Applications/
+  echo ~/Applications/Booth.app
+else
+  echo "$APP"
+fi
