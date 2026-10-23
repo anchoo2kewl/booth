@@ -387,6 +387,23 @@ enum DSP {
 
     // MARK: Lookahead limiter (sample-peak safe)
 
+    /// Inter-sample peak estimate (dBFS): Catmull-Rom interpolation at 3 points between each pair of samples (4x).
+    static func truePeakDb(_ x: [Float]) -> Double {
+        guard x.count > 3 else { return gainToDb(peak(x)) }
+        var m = Double(peak(x))
+        for i in 1..<(x.count - 2) {
+            let p0 = Double(x[i - 1]), p1 = Double(x[i]), p2 = Double(x[i + 1]), p3 = Double(x[i + 2])
+            // Only bother where the neighbours are already near the peak.
+            if max(abs(p1), abs(p2)) < m * 0.7 { continue }
+            for t in [0.25, 0.5, 0.75] {
+                let v = 0.5 * ((2 * p1) + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t
+                               + (-p0 + 3 * p1 - 3 * p2 + p3) * t * t * t)
+                m = max(m, abs(v))
+            }
+        }
+        return 20 * log10(max(m, 1e-12))
+    }
+
     static func limit(_ x: inout [Float], fs: Double, ceilingDb: Double, lookaheadMs: Double, releaseMs: Double) {
         let count = x.count
         guard count > 0 else { return }

@@ -80,7 +80,7 @@ enum MCPServer {
         tool("presets", "List processing presets.", [:]),
         tool("process_and_export", "Run the cleanup chain on the recording and mux it onto the silent video.",
              ["project": str("Project id or 'latest'"), "preset": str("Preset name (default: the project's)"),
-              "settings": ["type": "object", "description": "Partial ChainSettings overrides, e.g. {\"targetLUFS\": -14}"],
+              "settings": ["type": "object", "description": "Partial ChainSettings overrides, e.g. {\"targetLUFS\": -12}. Without targetLUFS, the project's output loudness (the app's slider, default -14) applies; a targetLUFS given here becomes the project's."],
               "output": str("Output path (.mp4 or .mov). Default ~/Movies/Booth/<id>-vo.mp4"),
               "export": bool("Also export the video (default true)")]),
     ]
@@ -179,7 +179,10 @@ enum MCPServer {
             guard let preset = Preset.all.first(where: { $0.name.lowercased() == presetName.lowercased() }) else {
                 throw ToolError(message: "No preset '\(presetName)'. Use presets to list them.")
             }
-            let settings = try ChainSettings.merged(a["settings"] as? [String: Any] ?? [:], over: preset.settings)
+            // The project's output loudness (the app's slider) applies unless the call sets its own.
+            let overrides = a["settings"] as? [String: Any] ?? [:]
+            if let t = overrides["targetLUFS"] as? Double { p.outputLUFS = t }
+            let settings = try ChainSettings.merged(overrides, over: preset.settings.withOutput(lufs: p.outputLUFS))
             let out = try Processor.run(try AudioIO.load(p.compositeURL), settings: settings)
             try AudioIO.save(out, to: p.processedURL, format: .pcm24)
             p.preset = preset.name

@@ -98,12 +98,41 @@ enum Processor {
             let lufs = Loudness.integrated(x, fs: fs)
             if lufs.isFinite {
                 // Cap the boost so a near-silent take doesn't turn into a wall of noise.
-                DSP.applyGain(&x, db: min(s.targetLUFS - lufs, 30))
+                var gain = min(s.targetLUFS - lufs, 30)
+                if s.limiterEnabled {
+                    // The limiter shaves loudness off the peaks, so measure after it and top up toward the target.
+                    // The top-up is capped at 6 dB: past that the limiter is squashing speech and it distorts,
+                    // so a very loud target lands as loud as it can go cleanly instead.
+                    let base = x, first = gain
+                    var prev: (gain: Double, lufs: Double)?
+                    for _ in 0..<8 {
+                        x = base
+                        DSP.applyGain(&x, db: gain)
+                        DSP.limit(&x, fs: fs, ceilingDb: s.ceilingDb, lookaheadMs: s.limiterLookaheadMs, releaseMs: s.limiterReleaseMs)
+                        let now = Loudness.integrated(x, fs: fs)
+                        let short = s.targetLUFS - now
+                        if abs(short) < 0.2 { break }
+                        // Secant step: the limiter gives back less than a dB per dB once it's working.
+                        var step = short
+                        if let prev, now - prev.lufs > 0.05 { step = short * (gain - prev.gain) / (now - prev.lufs) }
+                        prev = (gain, now)
+                        let next = min(gain + step, first + 6, 30)
+                        if next <= gain + 0.05 { break }
+                        gain = next
+                    }
+                    // Keep inter-sample peaks a little over the sample ceiling at most (the estimate reads ~0.1 dB low, so aim 0.35 over to stay ≤ ceiling + 0.5 dB).
+                    let tp = DSP.truePeakDb(x)
+                    if tp > s.ceilingDb + 0.35 { DSP.applyGain(&x, db: s.ceilingDb + 0.35 - tp) }
+                } else {
+                    DSP.applyGain(&x, db: gain)
+                }
             }
         }
         if s.limiterEnabled {
             try step(0.95, "Limiting")
-            DSP.limit(&x, fs: fs, ceilingDb: s.ceilingDb, lookaheadMs: s.limiterLookaheadMs, releaseMs: s.limiterReleaseMs)
+            if !s.loudnessEnabled {
+                DSP.limit(&x, fs: fs, ceilingDb: s.ceilingDb, lookaheadMs: s.limiterLookaheadMs, releaseMs: s.limiterReleaseMs)
+            }
         } else {
             // Never write overs, even with the limiter off.
             let p = DSP.peak(x)

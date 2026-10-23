@@ -62,7 +62,7 @@ struct ChainSettings: Codable, Equatable {
     var compMakeupDb = 0.0
 
     var loudnessEnabled = true
-    var targetLUFS = -16.0
+    var targetLUFS = -14.0
 
     var limiterEnabled = true
     var ceilingDb = -1.5
@@ -101,6 +101,18 @@ struct ChainSettings: Codable, Equatable {
     }
 }
 
+extension ChainSettings {
+    static let outputLUFSRange = -24.0 ... -10.0
+
+    /// The same settings with the loudness target replaced, when the chain normalises at all.
+    func withOutput(lufs: Double?) -> ChainSettings {
+        guard let lufs, loudnessEnabled else { return self }
+        var s = self
+        s.targetLUFS = min(max(lufs, Self.outputLUFSRange.lowerBound), Self.outputLUFSRange.upperBound)
+        return s
+    }
+}
+
 struct Preset: Identifiable, Hashable {
     let name: String
     let summary: String
@@ -111,8 +123,8 @@ struct Preset: Identifiable, Hashable {
     func hash(into h: inout Hasher) { h.combine(name) }
 
     static let all: [Preset] = [
-        Preset(name: "SM57", summary: "HPF 80, +2 dB @175, +4 dB @4.5k, roll-off 12k, gentle comp, -16 LUFS", settings: ChainSettings()),
-        Preset(name: "Podcast", summary: "Warmer, firmer compression, -16 LUFS", settings: {
+        Preset(name: "SM57", summary: "HPF 80, +2 dB @175, +4 dB @4.5k, roll-off 12k, gentle comp, -14 LUFS", settings: ChainSettings()),
+        Preset(name: "Podcast", summary: "Warmer, firmer compression, -14 LUFS", settings: {
             var s = ChainSettings()
             s.hpfHz = 70
             s.eq = [
@@ -124,7 +136,7 @@ struct Preset: Identifiable, Hashable {
             s.compThresholdDb = -24; s.compRatio = 4
             return s
         }()),
-        Preset(name: "Broadcast", summary: "Dense, bright, -14 LUFS for video platforms", settings: {
+        Preset(name: "Broadcast", summary: "Dense, bright, -13 LUFS for video platforms", settings: {
             var s = ChainSettings()
             s.hpfHz = 90
             s.eq = [
@@ -134,10 +146,10 @@ struct Preset: Identifiable, Hashable {
                 EQBand(kind: .highShelf, freq: 11000, gainDb: 1, q: 0.7),
             ]
             s.compThresholdDb = -26; s.compRatio = 5; s.compAttackMs = 5
-            s.targetLUFS = -14
+            s.targetLUFS = -13
             return s
         }()),
-        Preset(name: "Clean only", summary: "Denoise + loudness, no colouring", settings: {
+        Preset(name: "Clean only", summary: "Denoise + loudness (-14 LUFS), no colouring", settings: {
             var s = ChainSettings()
             s.eqEnabled = false; s.deessEnabled = false; s.compEnabled = false
             return s

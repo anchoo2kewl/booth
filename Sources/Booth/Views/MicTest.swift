@@ -31,6 +31,8 @@ final class MicTest: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published private(set) var analysis: Analysis?
     @Published private(set) var tones: [DSP.Tone] = []
     @Published private(set) var preset: String?
+    /// Loudness and peak of the processed clip.
+    @Published private(set) var output: Analysis?
     @Published private(set) var playing: Which?
     @Published var error: String?
 
@@ -50,7 +52,7 @@ final class MicTest: NSObject, ObservableObject, AVAudioPlayerDelegate {
     var isRecording: Bool { if case .recording = phase { return true } else { return false } }
     var hasClip: Bool { phase == .ready }
 
-    func start(_ rec: Recorder, preset: Preset) {
+    func start(_ rec: Recorder, preset: Preset, settings: ChainSettings) {
         guard phase != .processing, !isRecording else { return }
         stopPlayback()
         error = nil
@@ -63,11 +65,11 @@ final class MicTest: NSObject, ObservableObject, AVAudioPlayerDelegate {
         recorder = rec
         phase = .recording(Date())
         stopTimer = Timer.scheduledTimer(withTimeInterval: maxSeconds, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated { self?.finish(preset: preset) }
+            MainActor.assumeIsolated { self?.finish(preset: preset, settings: settings) }
         }
     }
 
-    func finish(preset: Preset) {
+    func finish(preset: Preset, settings: ChainSettings) {
         guard isRecording else { return }
         stopTimer?.invalidate()
         stopTimer = nil
@@ -78,25 +80,27 @@ final class MicTest: NSObject, ObservableObject, AVAudioPlayerDelegate {
             error = "Too short: record at least a second"
             return
         }
-        process(preset: preset)
+        process(preset: preset, settings: settings)
     }
 
     /// Runs the chain on the clip already recorded, so a different preset can be heard on the same words.
-    func process(preset: Preset) {
+    func process(preset: Preset, settings: ChainSettings) {
         guard !isRecording, phase != .processing, FileManager.default.fileExists(atPath: rawURL.path) else { return }
         stopPlayback()
         phase = .processing
-        let raw = rawURL, out = processedURL, settings = preset.settings
+        let raw = rawURL, out = processedURL
         Task {
             do {
-                let (a, t) = try await Task.detached { () -> (Analysis, [DSP.Tone]) in
+                let (a, o, t) = try await Task.detached { () -> (Analysis, Analysis, [DSP.Tone]) in
                     let input = try AudioIO.load(raw)
                     let tones = settings.toneRemovalEnabled
                         ? DSP.findTones(input.samples, fs: input.sampleRate, minExcessDb: settings.toneMinExcessDb) : []
-                    try AudioIO.save(try Processor.run(input, settings: settings), to: out, format: .pcm24)
-                    return (Analysis.of(input), tones)
+                    let processed = try Processor.run(input, settings: settings)
+                    try AudioIO.save(processed, to: out, format: .pcm24)
+                    return (Analysis.of(input), Analysis.of(processed), tones)
                 }.value
                 analysis = a
+                output = o
                 tones = t
                 self.preset = preset.name
                 phase = .ready
@@ -177,6 +181,10 @@ struct MicTestPanel: View {
                 Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 2) {
                     GridRow { stat("Peak", a.peakDb); stat("Speech", a.noiseFloorDb + a.snrDb) }
                     GridRow { stat("Floor", a.noiseFloorDb); stat("SNR", a.snrDb, unit: "dB") }
+                }
+                if let o = test.output {
+                    Text(String(format: "Output %.1f LUFS · peak %.1f dBFS", o.lufs, o.peakDb))
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 if let h = test.hint {
                     Text(h).font(.caption).foregroundStyle(h == "Level looks good." ? Color.secondary : Color.orange)

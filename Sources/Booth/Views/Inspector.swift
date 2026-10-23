@@ -141,6 +141,11 @@ struct Inspector: View {
             }
             .disabled(!p.hasComposite || state.busy != nil)
             Text(Preset.all.first { $0.name == state.presetName }?.summary ?? "").font(.caption).foregroundStyle(.secondary)
+            OutputLoudness()
+            if p.processedIsCurrent, let l = state.processedLevel {
+                Text(String(format: "Processed: %.1f LUFS · peak %.1f dBFS", l.lufs, l.peakDb))
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
             if p.hasComposite && !p.processedIsCurrent {
                 Text("Processed audio is missing or older than the latest take.").font(.caption).foregroundStyle(.orange)
             }
@@ -213,5 +218,27 @@ struct FlowLayout: Layout {
             rows[rows.count - 1] = r
         }
         return rows
+    }
+}
+
+/// Output loudness for processing. Releasing the slider re-renders the processed audio and the mic test clip.
+struct OutputLoudness: View {
+    @EnvironmentObject var state: AppState
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text("Output loudness")
+                Spacer()
+                Text(String(format: "%.0f LUFS", state.outputLUFS)).monospacedDigit().foregroundStyle(.secondary)
+            }
+            .font(.caption)
+            Slider(value: $state.outputLUFS, in: ChainSettings.outputLUFSRange, step: 1) { editing in
+                if !editing { state.outputLoudnessChanged() }
+            }
+            .controlSize(.small)
+            .help("Louder to the right. −14 LUFS suits video platforms; −16 is podcast level. The limiter keeps peaks under −1.5 dBFS.")
+        }
+        .disabled(state.busy != nil || state.presetName == "Raw")
     }
 }

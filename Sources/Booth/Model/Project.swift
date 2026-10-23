@@ -34,6 +34,8 @@ struct Project: Codable, Identifiable {
     /// Reader pace in syllables/second, measured from the latest transcription.
     var measuredPace: Double?
     var preset = "SM57"
+    /// Output loudness (LUFS) the user chose; overrides the preset's target. nil = the preset's own.
+    var outputLUFS: Double?
     var updated = Date()
     /// SHA-256 of the .md as last read, so a change on disk (or in the script editor) triggers a full re-sync.
     var scriptHash: String?

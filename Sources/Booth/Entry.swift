@@ -1,4 +1,5 @@
-import Foundation
+import AppKit
+import SwiftUI
 
 @main
 enum Entry {
@@ -8,6 +9,8 @@ enum Entry {
             MCPServer.run()
         } else if args.first == "process" {
             process(Array(args.dropFirst()))
+        } else if args.first == "render-prompter" {
+            MainActor.assumeIsolated { renderPrompter(Array(args.dropFirst())) }
         } else {
             BoothApp.main()
         }
@@ -31,5 +34,29 @@ enum Entry {
         } catch {
             print("error: \(error.localizedDescription)"); exit(1)
         }
+    }
+
+    /// `Booth render-prompter <out.png> <width> <height> <fontSize> <text> [next]`: render the prompter layout
+    /// to a PNG, to check that long lines fit.
+    @MainActor
+    static func renderPrompter(_ a: [String]) {
+        guard a.count >= 5, let w = Double(a[1]), let h = Double(a[2]), let size = Double(a[3]) else {
+            print("usage: Booth render-prompter <out.png> <width> <height> <fontSize> <text> [next]"); exit(2)
+        }
+        let line = ScriptLine(n: 4, start: 20.2, finish: 27.8, onScreen: "", text: a[4], original: a[4])
+        let next = a.count > 5 ? ScriptLine(n: 5, start: 28.4, finish: 33.6, onScreen: "", text: a[5], original: a[5]) : nil
+        let card = PrompterCard(line: line, count: 10, next: next, selection: nil, fontSize: size, live: true, t: 23,
+                                badge: "REC", cueStart: line.start)
+            .padding(.horizontal, 28).padding(.vertical, 18)
+            .frame(width: w, height: h)
+            .background(Color.black)
+            .foregroundStyle(.white)
+            .environment(\.colorScheme, .dark)
+        let r = ImageRenderer(content: card)
+        r.scale = 1
+        guard let img = r.nsImage, let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
+              let png = rep.representation(using: .png, properties: [:]) else { print("render failed"); exit(1) }
+        try? png.write(to: URL(fileURLWithPath: a[0]))
+        print(a[0])
     }
 }

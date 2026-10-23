@@ -40,6 +40,10 @@ final class AppState: ObservableObject {
     @Published var projectIDs: Set<String> = []
     @Published var project: Project?
     @Published var presetName = "SM57"
+    /// Output loudness for processing (LUFS). Saved with the project; the last value is the default for new ones.
+    @Published var outputLUFS = UserDefaults.standard.object(forKey: "outputLUFS") as? Double ?? -14
+    /// Loudness and peak of the project's processed audio, once it's been processed this session.
+    @Published var processedLevel: Analysis?
     private var seenStamp: Date?
     private var saveTask: Task<Void, Never>?
 
@@ -170,6 +174,8 @@ final class AppState: ObservableObject {
     func show(_ p: Project) {
         project = p
         presetName = p.preset
+        outputLUFS = p.outputLUFS ?? outputLUFS
+        processedLevel = nil
         seenStamp = ProjectStore.modified(p.id)
         UserDefaults.standard.set(p.id, forKey: "lastProject")
         selectedLine = p.lines.first?.n
@@ -490,33 +496,50 @@ final class AppState: ObservableObject {
     // MARK: - Mic test
 
     private var currentPreset: Preset { Preset.all.first { $0.name == presetName } ?? Preset.all[0] }
+    private func settings(_ preset: Preset) -> ChainSettings { preset.settings.withOutput(lufs: outputLUFS) }
+
+    /// Called when the output loudness slider is released: remember it, and re-render whatever was already processed.
+    func outputLoudnessChanged() {
+        UserDefaults.standard.set(outputLUFS, forKey: "outputLUFS")
+        if var p = project, p.outputLUFS != outputLUFS {
+            p.outputLUFS = outputLUFS
+            project = p
+            persist()
+        }
+        if micTest.hasClip { reprocessMicTest() }
+        if let p = project, p.processedIsCurrent, busy == nil { process(presetName: presetName) }
+    }
 
     func toggleMicTest() {
-        if micTest.isRecording { micTest.finish(preset: currentPreset); return }
+        if micTest.isRecording { micTest.finish(preset: currentPreset, settings: settings(currentPreset)); return }
         guard recording == nil else { return }
         guard let rec = recorder else { message = "No microphone selected"; return }
         player.pause(); playing = false
-        micTest.start(rec, preset: currentPreset)
+        micTest.start(rec, preset: currentPreset, settings: settings(currentPreset))
     }
 
-    func reprocessMicTest() { micTest.process(preset: currentPreset) }
+    func reprocessMicTest() { micTest.process(preset: currentPreset, settings: settings(currentPreset)) }
 
     // MARK: - Polish & export
 
     func process(presetName: String) {
         guard var p = project, p.hasComposite, let preset = Preset.all.first(where: { $0.name == presetName }) else { return }
         p.preset = preset.name
+        p.outputLUFS = outputLUFS
         project = p
         persist()
         busy = "Processing…"
+        let chain = settings(preset)
         Task {
             do {
-                try await Task.detached {
-                    let out = try Processor.run(try AudioIO.load(p.compositeURL), settings: preset.settings)
+                let level = try await Task.detached {
+                    let out = try Processor.run(try AudioIO.load(p.compositeURL), settings: chain)
                     try AudioIO.save(out, to: p.processedURL, format: .pcm24)
+                    return Analysis.of(out)
                 }.value
                 busy = nil
-                message = "Processed with \(preset.name)"
+                processedLevel = level
+                message = String(format: "Processed with \(preset.name): %.1f LUFS, peak %.1f dBFS", level.lufs, level.peakDb)
                 objectWillChange.send()
                 listen = .processed
                 reloadPlayer()
