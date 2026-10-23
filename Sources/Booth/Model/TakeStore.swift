@@ -34,7 +34,10 @@ struct TakeVersion: Identifiable, Hashable {
     var id: String { url.path }
     var settingsURL: URL { url.deletingPathExtension().appendingPathExtension("json") }
     var settings: ChainSettings? {
-        (try? Data(contentsOf: settingsURL)).flatMap { try? JSONDecoder().decode(ChainSettings.self, from: $0) }
+        // Merge over the defaults so settings saved before a field existed still load.
+        (try? Data(contentsOf: settingsURL))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            .flatMap { try? ChainSettings.merged($0) }
     }
 }
 
