@@ -91,27 +91,61 @@ final class MicrophoneCapture: CaptureSource {
     }
 }
 
-/// Placeholders for Stage: same contract, not built yet.
-final class ScreenCapture: CaptureSource {
-    var kind: CaptureKind { .screen }
-    var displayName: String { "Screen" }
-    var firstSampleHostTime: UInt64 { 0 }
-    func start(writingTo url: URL) throws { throw CaptureError.notImplemented(.screen) }
-    func stop() throws -> CaptureResult { throw CaptureError.notImplemented(.screen) }
+/// Pauses during a capture session, on the host clock. Every stream asks it whether a sample falls in a pause
+/// (dropped) and how much paused time came before it (subtracted), so pausing cuts the same span from every stream
+/// and from the event log.
+final class PauseLedger: @unchecked Sendable {
+    private let lock = NSLock()
+    private var spans: [(start: UInt64, end: UInt64?)] = []
+
+    func pause(at host: UInt64 = mach_absolute_time()) {
+        lock.lock(); defer { lock.unlock() }
+        if spans.last.map({ $0.end != nil }) ?? true { spans.append((host, nil)) }
+    }
+
+    func resume(at host: UInt64 = mach_absolute_time()) {
+        lock.lock(); defer { lock.unlock() }
+        if let last = spans.indices.last, spans[last].end == nil { spans[last].end = max(host, spans[last].start) }
+    }
+
+    var isPaused: Bool { lock.lock(); defer { lock.unlock() }; return spans.last.map { $0.end == nil } ?? false }
+
+    func isPaused(_ host: UInt64) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return spans.contains { host >= $0.start && host < ($0.end ?? .max) }
+    }
+
+    /// Host ticks spent paused before `host`.
+    func pausedTicks(before host: UInt64) -> UInt64 {
+        lock.lock(); defer { lock.unlock() }
+        var total: UInt64 = 0
+        for s in spans where s.start < host { total += min(s.end ?? host, host) - s.start }
+        return total
+    }
+
+    /// Closed spans (an open one ends at `now`).
+    func allSpans(now: UInt64 = mach_absolute_time()) -> [(start: UInt64, end: UInt64)] {
+        lock.lock(); defer { lock.unlock() }
+        return spans.map { ($0.start, $0.end ?? now) }
+    }
+
+    /// A sample's time with the paused spans before it taken out, as a host-clock CMTime.
+    func adjusted(_ host: UInt64) -> CMTime { CaptureClock.time(hostTime: host - pausedTicks(before: host)) }
 }
 
-final class CameraCapture: CaptureSource {
-    var kind: CaptureKind { .camera }
-    var displayName: String { "Camera" }
-    var firstSampleHostTime: UInt64 { 0 }
-    func start(writingTo url: URL) throws { throw CaptureError.notImplemented(.camera) }
-    func stop() throws -> CaptureResult { throw CaptureError.notImplemented(.camera) }
-}
+extension CaptureClock {
+    private static let timebase: mach_timebase_info_data_t = {
+        var tb = mach_timebase_info_data_t()
+        mach_timebase_info(&tb)
+        return tb
+    }()
 
-final class SystemAudioCapture: CaptureSource {
-    var kind: CaptureKind { .systemAudio }
-    var displayName: String { "System audio" }
-    var firstSampleHostTime: UInt64 { 0 }
-    func start(writingTo url: URL) throws { throw CaptureError.notImplemented(.systemAudio) }
-    func stop() throws -> CaptureResult { throw CaptureError.notImplemented(.systemAudio) }
+    /// Host ticks (mach absolute units) to nanoseconds, and back.
+    static func nanoseconds(_ ticks: UInt64) -> UInt64 { ticks / UInt64(timebase.denom) * UInt64(timebase.numer) + ticks % UInt64(timebase.denom) * UInt64(timebase.numer) / UInt64(timebase.denom) }
+    static func ticks(nanoseconds ns: UInt64) -> UInt64 { ns / UInt64(timebase.numer) * UInt64(timebase.denom) + ns % UInt64(timebase.numer) * UInt64(timebase.denom) / UInt64(timebase.numer) }
+    /// Signed seconds between two host times (`a − b`).
+    static func seconds(_ a: UInt64, minus b: UInt64) -> Double {
+        a >= b ? Double(nanoseconds(a - b)) / 1e9 : -Double(nanoseconds(b - a)) / 1e9
+    }
+    static func ticks(seconds s: Double) -> UInt64 { ticks(nanoseconds: UInt64(max(0, s) * 1e9)) }
 }
