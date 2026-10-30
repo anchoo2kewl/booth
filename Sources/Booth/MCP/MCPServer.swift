@@ -308,8 +308,12 @@ enum MCPServer {
                     ?? ExportPaths.defaultURL(p)
                 let proj = p
                 try blocking {
-                    try await ExportService.export(proj, compositor: VoiceOverCompositor(), audio: proj.processedURL,
-                                                   preset: .passthrough, to: dest)
+                    // Passthrough when the picture can be copied; a rendered picture (Stage look, edits) is encoded.
+                    let vo = try VoiceOverCompositor.forProject(proj)
+                    try await ExportService.export(proj, compositor: vo, audio: proj.processedURL,
+                                                   preset: vo.passthroughVideo ? .passthrough : .h264, to: dest,
+                                                   renderSize: vo.renderSize,
+                                                   fps: StageProject.isStage(proj) ? StageProject.look(proj).fps : nil)
                 }
                 result["video"] = dest.path
             }

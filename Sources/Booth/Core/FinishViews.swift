@@ -89,8 +89,10 @@ extension AppState {
         guard let p = project else { throw ProjectError.noComposite }
         let take = p.processedIsCurrent ? p.processedURL : (p.hasComposite ? p.compositeURL : nil)
         let s = FinishSettings.of(p)
-        return ExportJob(project: p, compositor: VoiceOverCompositor(), soundtrack: take, captions: Captions.read(p.timeline),
-                         captionStyle: s.captionStyle)
+        let vo = try VoiceOverCompositor.forProject(p)
+        return ExportJob(project: p, compositor: vo, soundtrack: take, naturalSize: vo.renderSize,
+                         naturalFPS: StageProject.isStage(p) ? StageProject.look(p).fps : nil,
+                         captions: Captions.read(p.timeline), captionStyle: s.captionStyle)
     }
 
     func boothExportModel() -> ExportModel {
@@ -275,10 +277,12 @@ struct FinishAudioSection: View {
 
     var body: some View {
         let s = state.finish
+        // One loudness model across modes: each source has its own cleanup, the mode's "Output loudness" is the one
+        // master target, and finishing keeps the finished mix there. The leveler only evens out loud and quiet
+        // stretches (its internal target is relative), so it has no loudness knob of its own.
         Toggle("Even out loud and quiet parts", isOn: bind(\.leveler.enabled))
-            .help("A slow leveler: brings quiet stretches up and loud ones down, toward the target")
+            .help("A slow leveler: brings quiet stretches up and loud ones down. The output loudness stays where it's set")
         if s.leveler.enabled {
-            LabeledSlider("Target", value: bind(\.leveler.targetDb), range: -30 ... -12, format: "%.0f dB")
             LabeledSlider("Max boost", value: bind(\.leveler.maxGainDb), range: 0...20, format: "%.0f dB")
         }
         LabeledSlider("Fade in", value: bind(\.fadeIn), range: 0...3, format: "%.1f s")

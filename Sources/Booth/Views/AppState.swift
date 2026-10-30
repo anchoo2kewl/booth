@@ -812,29 +812,6 @@ final class AppState: ObservableObject {
         }
     }
 
-    func exportVideo() {
-        guard let p = project, p.hasComposite else { return }
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = ExportPaths.defaultURL(p).lastPathComponent
-        panel.directoryURL = ExportPaths.defaultURL(p).deletingLastPathComponent()
-        panel.allowedContentTypes = [.mpeg4Movie, .quickTimeMovie]
-        guard panel.runModal() == .OK, let dest = panel.url else { return }
-        let take = p.processedIsCurrent ? p.processedURL : p.compositeURL
-        busy = "Exporting… 0%"
-        Task {
-            do {
-                try await ExportService.export(p, compositor: VoiceOverCompositor(), audio: take, preset: .passthrough, to: dest) { f in
-                    Task { @MainActor [weak self] in self?.busy = "Exporting… \(Int(f * 100))%" }
-                }
-                busy = nil
-                message = "Exported \(dest.lastPathComponent)" + (p.processedIsCurrent ? "" : " (unprocessed take)")
-                NSWorkspace.shared.activateFileViewerSelecting([dest])
-            } catch {
-                busy = nil
-                message = error.localizedDescription
-            }
-        }
-    }
 }
 
 /// Builds what the player plays: the silent video plus whichever audio is being auditioned.
@@ -842,7 +819,18 @@ final class AppState: ObservableObject {
 enum Playback {
     static func item(_ p: Project, listen: AppState.Listen, muting: ClosedRange<Double>?) async throws -> AVPlayerItem {
         if listen == .reference, let ref = p.referencePath { return AVPlayerItem(url: URL(fileURLWithPath: ref)) }
-        let comp = try await CompositionBuilder.build(p, compositor: VoiceOverCompositor()).composition
+        // The picture as Booth shows it: as-is, or rendered when the project needs it (a Stage look, an edit).
+        let vo = try VoiceOverCompositor.forProject(p, preview: true)
+        let built = try await CompositionBuilder.build(p, compositor: vo, renderSize: vo.renderSize)
+        let comp = built.composition
+        func make(_ asset: AVAsset) -> AVPlayerItem {
+            let it = AVPlayerItem(asset: asset)
+            if !vo.passthroughVideo, let v = built.videoComposition?.mutableCopy() as? AVMutableVideoComposition {
+                v.instructions = [built.instruction(p, compositor: vo)]
+                it.videoComposition = v
+            }
+            return it
+        }
         let dur = CompositionBuilder.cm(p.videoDuration)
         let audioURL: URL? = switch listen {
         case .composite: p.hasComposite ? p.compositeURL : nil
@@ -856,7 +844,7 @@ enum Playback {
                let ct = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
                 let aDur = try await a.load(.duration)
                 try ct.insertTimeRange(CMTimeRange(start: .zero, duration: CMTimeMinimum(aDur, dur)), of: at, at: .zero)
-                item = AVPlayerItem(asset: comp)
+                item = make(comp)
                 if let muting {
                     let params = AVMutableAudioMixInputParameters(track: ct)
                     params.setVolume(1, at: .zero)
@@ -869,7 +857,7 @@ enum Playback {
                 return item
             }
         }
-        return AVPlayerItem(asset: comp)
+        return make(comp)
     }
 
     static func waitUntilReady(_ item: AVPlayerItem) async throws {

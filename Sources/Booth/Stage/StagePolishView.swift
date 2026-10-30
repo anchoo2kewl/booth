@@ -595,7 +595,8 @@ struct StageInspector: View {
                     Text("None").tag("")
                     ForEach(Preset.all) { Text($0.name).tag($0.name) }
                 }
-                LabeledSlider("Loudness", value: bind(\.audio.micLUFS), range: -24 ... -10, format: "%.0f LUFS")
+                LabeledSlider("Output loudness", value: bind(\.audio.micLUFS), range: -24 ... -10, format: "%.0f LUFS")
+                    .help("The master loudness of the finished video. Music and the leveler below keep the mix here")
                 LabeledSlider("System audio", value: bind(\.audio.systemGainDb), range: -30...6, format: "%.0f dB")
                 FinishAudioSection()
             }

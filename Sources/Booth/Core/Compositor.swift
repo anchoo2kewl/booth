@@ -41,10 +41,14 @@ extension Compositor {
     }
 }
 
-/// Booth's compositor: the video untouched, and the voice track's takes laid in order with short crossfades
-/// (a later take covers an earlier one where they overlap).
+/// Booth's compositor: the voice track's takes laid in order with short crossfades (a later take covers an earlier
+/// one where they overlap), over the picture. The picture is the video untouched, or, for a project that needs
+/// rendering (a Stage recording, or an edit with callouts or several picture tracks), `picture`'s rendering of it.
 struct VoiceOverCompositor: Compositor {
-    var passthroughVideo: Bool { true }
+    var picture: (any Compositor)? = nil
+    /// The rendered picture's size (a Stage look's output); nil = the source video's.
+    var renderSize: CGSize? = nil
+    var passthroughVideo: Bool { picture?.passthroughVideo ?? true }
 
     func renderAudio(_ project: Project, rate: Double) throws -> AudioBuffer {
         guard let voice = project.timeline.track(role: TrackRole.voice) else {
@@ -53,7 +57,14 @@ struct VoiceOverCompositor: Compositor {
         return try AudioMixer.render(track: voice, of: project, rate: rate)
     }
 
-    func renderFrame(_ request: FrameRequest) -> CIImage { request.layers.last?.image ?? CIImage.black }
+    func renderFrame(_ request: FrameRequest) -> CIImage {
+        picture?.renderFrame(request) ?? request.layers.last?.image ?? CIImage.black
+    }
+
+    func renderOverlays(_ image: CIImage, project: Project, time: TimelineTime, size: CGSize) -> CIImage {
+        guard let picture else { return Overlays.render(over: image, project: project, time: time, size: size, cursor: nil) }
+        return picture.renderOverlays(image, project: project, time: time, size: size)
+    }
 }
 
 /// The general compositor: every visible video track drawn bottom to top (each frame fitted to the render size,
