@@ -50,6 +50,7 @@ private struct TimelineSettings: View {
             .help("The picture stays packed from the start, with no gaps, after every edit")
         Toggle("Ripple when trimming", isOn: $model.rippleTrim).help("⌥ while dragging an edge does the opposite")
         Button("Close Gaps in the Picture") { model.closeGaps() }
+        FinishingPanels(model: model)
         if let i = model.inPoint, let o = model.outPoint, o > i {
             InspectorGroup("In \(CutFormat.time(i)) – Out \(CutFormat.time(o))") {
                 HStack {
@@ -353,5 +354,37 @@ struct InspectorGroup<Content: View>: View {
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
+    }
+}
+
+
+// MARK: - Finishing (shared with Booth and Stage)
+
+/// Edit by transcript, captions, and music & levels, from Core's finishing layer.
+private struct FinishingPanels: View {
+    @ObservedObject var model: CuttingRoomModel
+    @EnvironmentObject var state: AppState
+
+    var body: some View {
+        InspectorGroup("Transcript") {
+            HStack {
+                Button(model.transcript == nil ? "Transcribe" : "Transcribe Again") { model.transcribe() }
+                    .disabled(model.transcribing)
+                if model.transcribing { ProgressView().controlSize(.small) }
+            }
+            if model.transcript != nil {
+                TranscriptEditor(words: model.editableWords, model: model.transcriptEdit,
+                                 seek: { model.seek(model.timelineTime(source: $0)) },
+                                 apply: { model.applyTranscriptCuts($0) })
+                    .frame(minHeight: 160)
+            }
+        }
+        InspectorGroup("Captions") {
+            CaptionsSection(transcriptWords: { model.timelineWords },
+                            hasScript: !(state.project?.lines.isEmpty ?? true))
+        }
+        InspectorGroup("Music & levels") {
+            FinishAudioSection()
+        }
     }
 }

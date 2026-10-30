@@ -213,6 +213,36 @@ enum CutTest {
 
             // Save the edited project next to the snapshots for a look in the app.
             try json(p).write(to: out.appendingPathComponent("cut-test.project.json"))
+
+            // 11. Edit by transcript: cutting words (source 3.0–4.0 s) ripples the edit, keeps the click's zoom on
+            // the click, and undoes byte for byte.
+            var q = original
+            Transcript.save(Transcript(words: [TimedWord(w: "keep", s: 2.5, e: 2.9), TimedWord(w: "um", s: 3.0, e: 4.0),
+                                               TimedWord(w: "next", s: 4.1, e: 4.5)]), to: &q)
+            let before = json(q)
+            let tUndo = UndoStack<Timeline>()
+            tUndo.push(q.timeline, "Cut 1 from transcript")
+            CuttingRoomModel.cutTranscript(&q.timeline, [CutRange(start: 3.0, end: 4.0, reason: "filler")])
+            check(abs(q.timeline.duration - (D - 1)) < 0.02, String(format: "transcript cut: %.3f s long (want %.3f)", q.timeline.duration, D - 1))
+            let qmap = TimeMap(q.timeline)
+            check(qmap.timeline(tc).first.map { abs($0 - (tc - 1)) < 1e-6 } ?? false,
+                  String(format: "the click at source %.3f s lands at %.3f s (want %.3f)", tc, qmap.timeline(tc).first ?? -1, tc - 1))
+            check(StageProject.zooms(q) == StageProject.zooms(original), "transcript cut leaves zoom segments in recording time")
+            if let z = StageProject.zooms(q).first(where: { $0.start <= tc && tc < $0.end }) {
+                check(qmap.ranges(source: z.start, z.end).contains { $0.contains(tc - 1) },
+                      "the click's zoom still shows around the click after the transcript cut")
+            } else { check(false, "a zoom covers the click (transcript cut)") }
+            check((Transcript.of(q)?.timelineWords(q.timeline).map(\.w) ?? []) == ["keep", "next"], "the cut word is gone from the transcript on the timeline")
+            check([StageTrack.camera, StageTrack.mic].allSatisfy { r in (q.timeline.track(role: r)?.clips.count ?? 0) == 2 },
+                  "linked camera and mic are cut with the picture")
+            if let back = tUndo.undo(current: q.timeline) { q.timeline = back }
+            check(json(q) == before, "undo restores the project byte for byte after a transcript cut")
+
+            // 12. Booth plays and exports an edited Stage project through its look, not the raw recording.
+            let vo = try VoiceOverCompositor.forProject(q)
+            let lookSize = try StageCompositor.make(q).outputSize
+            check(!vo.passthroughVideo && vo.renderSize == lookSize,
+                  "Booth renders a Stage project's picture through its look (\(vo.renderSize.map { "\(Int($0.width))×\(Int($0.height))" } ?? "passthrough"))")
         } catch {
             check(false, "error: \(error.localizedDescription)")
         }

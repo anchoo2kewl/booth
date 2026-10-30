@@ -443,55 +443,113 @@ final class CuttingRoomModel: ObservableObject {
         }
     }
 
-    // MARK: Export
+    // MARK: Export (the shared export sheet and hand-off; see Core/ExportEncoder.swift, FinishViews.swift)
 
-    func export(_ preset: ExportPreset) {
-        guard let p = project else { return }
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [preset == .prores ? .quickTimeMovie : preset.isAudioOnly ? .audio : .mpeg4Movie]
-        panel.directoryURL = MediaLibrary.exports
-        panel.nameFieldStringValue = "\(p.id)-edit.\(preset.fileExtension)"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+    /// What Cutting Room hands the exporter: the edit rendered by its compositor (Stage's look for Stage projects),
+    /// with the project's captions and finishing.
+    func exportJob() throws -> ExportJob {
+        guard let p = project else { throw ExportError.noPicture }
+        let comp = try compositor(for: p, preview: false)
+        let s = FinishSettings.of(p)
+        return ExportJob(project: p, compositor: comp, naturalSize: (comp as? StageCompositor)?.outputSize,
+                         naturalFPS: StageProject.isStage(p) ? StageProject.look(p).fps : nil,
+                         captions: Captions.read(p.timeline), captionStyle: s.captionStyle)
+    }
+
+    func exportModel() -> ExportModel? {
+        guard let state else { return nil }
+        return ExportModel(state: state, formats: [.h264, .hevc, .prores422, .prores422HQ, .gif, .m4a, .wav, .mp3]) { [weak self] _ in
+            guard let self else { throw ExportError.noPicture }
+            return try self.exportJob()
+        }
+    }
+
+    /// Export the edit and open it in Booth as a new project to voice, with lines drafted from what was said.
+    func sendToBooth() {
+        guard let state else { return }
+        let job: ExportJob
+        do { job = try exportJob() } catch { state.message = error.localizedDescription; return }
         exporting = 0
         Task {
             do {
-                let comp = try compositor(for: p, preview: false)
-                let size = (comp as? StageCompositor)?.outputSize
-                let fps = StageProject.isStage(p) ? StageProject.look(p).fps : nil
-                try await ExportService.export(p, compositor: comp, audio: nil, preset: preset, to: url, renderSize: size, fps: fps) { f in
-                    Task { @MainActor in self.exporting = f }
-                }
+                try await Handoff.sendToBooth(job, state: state) { f in Task { @MainActor in self.exporting = f } }
                 exporting = nil
-                state?.message = "Exported \(url.lastPathComponent)"
-                NSWorkspace.shared.activateFileViewerSelecting([url])
+                state.switchMode("booth")
             } catch {
                 exporting = nil
-                state?.message = "Export failed: \(error.localizedDescription)"
+                state.message = error.localizedDescription
             }
         }
     }
 
-    /// Export the edit and open it in Booth as a new project to voice.
-    func sendToBooth() {
-        guard let p = project else { return }
-        let url = MediaLibrary.exports.appendingPathComponent("\(p.id)-edit.mp4")
-        exporting = 0
+    // MARK: Transcript (edit by text)
+
+    @Published var transcribing = false
+    let transcriptEdit = TranscriptEditModel()
+
+    var transcript: Transcript? { project.flatMap(Transcript.of) }
+
+    /// Transcript words still in the edit, on the picture's source clock (what the editor shows and cuts).
+    var editableWords: [TimedWord] {
+        guard let tl = timeline else { return [] }
+        let map = TimeMap(tl)
+        return (transcript?.words ?? []).filter { !map.timeline($0.s).isEmpty }
+    }
+
+    /// Words on the timeline, for captions.
+    var timelineWords: [TimedWord]? { project.flatMap { p in transcript?.timelineWords(p.timeline) } }
+
+    /// Transcribe what's said: a Stage recording's mic (else system audio), or the picture's own sound. Words are
+    /// kept on the picture's source clock, so they survive every cut.
+    func transcribe() {
+        guard let state, let p = project else { return }
+        guard TranscriptionService.isAvailable else { state.message = "Transcription needs whisper: run scripts/install-models.sh"; return }
+        let recording = StageProject.recordingURL(p)
+        let picture = Transcript.pictureSourceURL(p)
+        transcribing = true
         Task {
             do {
-                let comp = try compositor(for: p, preview: false)
-                try await ExportService.export(p, compositor: comp, audio: nil, preset: .h264, to: url,
-                                               renderSize: (comp as? StageCompositor)?.outputSize,
-                                               fps: StageProject.isStage(p) ? StageProject.look(p).fps : nil) { f in
-                    Task { @MainActor in self.exporting = f }
+                let words: [TimedWord]
+                if let recording {
+                    words = try await Task.detached { try await Transcript.transcribe(recording: recording) }.value
+                } else if let picture {
+                    words = try await Task.detached { try await Transcript.transcribe(media: picture) }.value
+                } else {
+                    throw LineImport.ImportError.noSpeech
                 }
-                exporting = nil
-                try await state?.newProject(video: url, title: "\(p.title) (voice-over)")
-                state?.switchMode("booth")
+                transcribing = false
+                guard var q = state.project, q.id == p.id else { return }
+                Transcript.save(Transcript(words: words), to: &q)
+                state.project = q
+                state.persist()
+                state.message = "\(words.count) words"
             } catch {
-                exporting = nil
-                state?.message = error.localizedDescription
+                transcribing = false
+                state.message = "Transcribe: \(error.localizedDescription)"
             }
         }
+    }
+
+    /// Remove source-clock `cuts` (words, fillers, pauses) from the edit as one undoable ripple delete. Linked
+    /// streams cut together; zooms and layouts follow the picture.
+    func applyTranscriptCuts(_ cuts: [CutRange]) {
+        guard let state, !cuts.isEmpty else { return }
+        state.updateTimeline("Cut \(cuts.count) from transcript") { Self.cutTranscript(&$0, cuts) }
+        transcriptEdit.clear()
+    }
+
+    /// The timeline edit behind `applyTranscriptCuts`: source-clock ranges of the picture, ripple-deleted from the
+    /// edit through the shared edit model.
+    nonisolated static func cutTranscript(_ tl: inout Timeline, _ cuts: [CutRange]) {
+        let role = tl.track(role: TrackRole.picture) != nil ? TrackRole.picture : StageTrack.screen
+        tl.rippleDelete(tl.timelineRanges(for: cuts, through: role))
+    }
+
+    /// Where a source-clock time plays in the edit (or where the next kept part starts).
+    func timelineTime(source s: Double) -> Double {
+        guard let tl = timeline else { return s }
+        let map = TimeMap(tl)
+        return map.timeline(s).first ?? map.pieces.first { $0.sourceIn > s }?.start ?? tl.duration
     }
 
     // MARK: Keys

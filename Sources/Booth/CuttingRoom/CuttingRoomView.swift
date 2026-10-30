@@ -32,10 +32,7 @@ struct CuttingRoomView: View {
                             if let f = model.exporting {
                                 ProgressView(value: f).frame(width: 120)
                             }
-                            Menu {
-                                ForEach(ExportPreset.allCases.filter { $0 != .passthrough }) { p in Button(p.title) { model.export(p) } }
-                            } label: { Label("Export", systemImage: "square.and.arrow.up") }
-                                .fixedSize().disabled(model.exporting != nil)
+                            ExportButton(make: { model.exportModel()! }).fixedSize().disabled(model.exporting != nil)
                             Button { model.sendToBooth() } label: { Label("Voice in Booth", systemImage: "mic") }
                                 .disabled(model.exporting != nil)
                                 .help("Export the edit and open it in Booth to record a voice-over")
