@@ -278,7 +278,14 @@ final class StageRenderer: @unchecked Sendable {
         return Shapes.faded(img, st.opacity).composited(over: base)
     }
 
+    /// Where the cursor's hotspot is on the output at recording time `t` (top-left origin), nil while it's hidden.
+    func cursorPoint(t: Double) -> CGPoint? {
+        guard let st = scene.cursor.state(at: t), st.opacity > 0.05 else { return nil }
+        return map(st.position, scene.geometry(at: t).screen)
+    }
+
     private func drawClicks(t: Double, g: StageGeometry, over base: CIImage) -> CIImage {
+        if look.cursor.clickEffect == .ripple { return drawRipples(t: t, g: g, over: base) }
         guard look.cursor.clickEffect == .ring, let st = scene.cursor.state(at: t), !st.clicks.isEmpty else { return base }
         var out = base
         let unit = min(size.width, size.height)
@@ -309,6 +316,30 @@ final class StageRenderer: @unchecked Sendable {
             let rimMask = circle(r + w / 2).applyingFilter("CISourceOutCompositing", parameters: [kCIInputBackgroundImageKey: circle(max(0.5, r - w / 2))])
             let rim = fill(rimMask, white: true, 0.85 * fade)
             out = rim.composited(over: disc.composited(over: halo.composited(over: out)))
+        }
+        return out
+    }
+
+    /// Two thin rings that spread out one after the other from each click.
+    private func drawRipples(t: Double, g: StageGeometry, over base: CIImage) -> CIImage {
+        guard let st = scene.cursor.state(at: t), !st.clicks.isEmpty else { return base }
+        var out = base
+        let unit = min(size.width, size.height)
+        for c in st.clicks {
+            let p = map(c.position, g.screen)
+            let center = CGPoint(x: p.x, y: size.height - p.y)
+            for (k, lag) in [0.0, 0.12].enumerated() {
+                let u = (c.age - lag) / (CursorTrack.ringDuration - 0.12)
+                guard u > 0, u < 1 else { continue }
+                let e = 1 - pow(1 - u, 2)
+                let r = unit * (0.01 + 0.05 * CGFloat(e)) * CGFloat(max(1, min(g.zoom, 2.5)) * 0.7 + 0.3)
+                let w = max(1.2, 0.002 * unit * CGFloat(1 - u * 0.6))
+                let outer = Shapes.circle(CGRect(x: center.x - r - w / 2, y: center.y - r - w / 2, width: 2 * r + w, height: 2 * r + w))
+                let inner = Shapes.circle(CGRect(x: center.x - r + w / 2, y: center.y - r + w / 2, width: max(1, 2 * r - w), height: max(1, 2 * r - w)))
+                let ring = outer.applyingFilter("CISourceOutCompositing", parameters: [kCIInputBackgroundImageKey: inner])
+                let white = CIImage(color: CIColor(red: 1, green: 1, blue: 1)).cropped(to: ring.extent)
+                out = Shapes.faded(Shapes.masked(white, by: ring), (1 - u) * (k == 0 ? 0.9 : 0.55)).composited(over: out)
+            }
         }
         return out
     }

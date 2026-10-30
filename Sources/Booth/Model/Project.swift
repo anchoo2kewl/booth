@@ -106,8 +106,10 @@ struct Project: Codable, Identifiable {
         get { timeline.duration }
         set {
             timeline.duration = newValue
-            if let i = timeline.tracks.firstIndex(where: { $0.role == TrackRole.picture }) {
-                for k in timeline.tracks[i].clips.indices { timeline.tracks[i].clips[k].end = newValue }
+            // Only a single, unedited picture clip follows the video's length; an edited picture keeps its cuts.
+            if let i = timeline.tracks.firstIndex(where: { $0.role == TrackRole.picture }), timeline.tracks[i].clips.count == 1,
+               timeline.tracks[i].clips[0].start == 0, timeline.tracks[i].clips[0].speed == 1 {
+                timeline.tracks[i].clips[0].end = newValue
             }
             if let i = timeline.sources.firstIndex(where: { $0.id == Self.videoSourceID }) { timeline.sources[i].duration = newValue }
         }
