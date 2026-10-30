@@ -90,17 +90,24 @@ enum AudioIO {
         guard total > 0, let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: total) else {
             return AudioBuffer(samples: [], sampleRate: fmt.sampleRate)
         }
-        try file.read(into: buf)
-        let n = Int(buf.frameLength)
         let chs = Int(fmt.channelCount)
-        var out = [Float](repeating: 0, count: n)
-        guard let data = buf.floatChannelData else { return AudioBuffer(samples: out, sampleRate: fmt.sampleRate) }
-        if chs == 1 {
-            out.withUnsafeMutableBufferPointer { $0.baseAddress!.update(from: data[0], count: n) }
-        } else {
-            for c in 0..<chs { for i in 0..<n { out[i] += data[c][i] } }
-            let g = 1 / Float(chs)
-            for i in 0..<n { out[i] *= g }
+        var out: [Float] = []
+        out.reserveCapacity(Int(total))
+        // One read can stop short of the end (seen: 779 frames on a 74 s float WAV), so read until EOF.
+        while file.framePosition < file.length {
+            try file.read(into: buf)
+            let n = Int(buf.frameLength)
+            guard n > 0, let data = buf.floatChannelData else { break }
+            if chs == 1 {
+                out.append(contentsOf: UnsafeBufferPointer(start: data[0], count: n))
+            } else {
+                let g = 1 / Float(chs)
+                for i in 0..<n {
+                    var v: Float = 0
+                    for c in 0..<chs { v += data[c][i] }
+                    out.append(v * g)
+                }
+            }
         }
         return AudioBuffer(samples: out, sampleRate: fmt.sampleRate)
     }

@@ -96,9 +96,15 @@ enum Entry {
             if p.hasComposite {
                 let old = try rawFloat32(p.compositeURL)
                 let new = try ProjectStore.renderComposite(p).samples
-                var maxDiff: Float = 0
-                for i in 0..<min(old.count, new.count) { maxDiff = max(maxDiff, abs(old[i] - new[i])) }
-                check(old.count == new.count && maxDiff == 0, "composite via VoiceOverCompositor: \(new.count) samples (file \(old.count)), max diff \(maxDiff)")
+                var maxDiff: Float = 0, firstDiff: Int?
+                for i in 0..<min(old.count, new.count) {
+                    let d = abs(old[i] - new[i])
+                    if d > 0, firstDiff == nil { firstDiff = i }
+                    maxDiff = max(maxDiff, d)
+                }
+                let at = firstDiff.map { String(format: ", first at %.3f s", Double($0) / ProjectStore.rate) } ?? ""
+                // Composites mixed before the WAV loader read to EOF lack each take's last ~16 ms, hence the −60 dB allowance.
+                check(old.count == new.count && maxDiff < 1e-3, "composite via VoiceOverCompositor: \(new.count) samples (file \(old.count)), max diff \(maxDiff)\(at)")
             }
 
             let ramp = Param<Double>(keyframes: [Keyframe(t: 0, value: 0), Keyframe(t: 2, value: 1, easing: .linear)])

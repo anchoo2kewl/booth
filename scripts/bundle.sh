@@ -35,7 +35,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-codesign --force --sign - --timestamp=none "$APP"
+# A stable identity keeps macOS privacy grants (screen recording, camera, input monitoring) across rebuilds;
+# ad-hoc signatures change every build, so each rebuild would need the grants again.
+SIGN_ID=${BOOTH_SIGN_ID:-$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development|Developer ID Application/ {print $2; exit}')}
+codesign --force --sign "${SIGN_ID:--}" --timestamp=none "$APP"
 if [[ ${1:-} != --no-install ]]; then
   mkdir -p ~/Applications
   command rm -rf ~/Applications/Booth.app
