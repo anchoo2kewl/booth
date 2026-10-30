@@ -6,6 +6,8 @@ struct TimedWord: Codable, Hashable {
     var w: String
     var s: Double
     var e: Double
+    /// Whisper's confidence in the word (lowest token probability, 0…1), when known.
+    var p: Double? = nil
 }
 
 enum TranscriberError: LocalizedError {
@@ -50,7 +52,7 @@ enum Transcriber {
 
         let p = Process()
         p.executableURL = cli
-        p.arguments = ["-m", model.path, "-f", wav.path, "-ml", "1", "-sow", "-oj", "-of", base.path,
+        p.arguments = ["-m", model.path, "-f", wav.path, "-ml", "1", "-sow", "-oj", "-ojf", "-of", base.path,
                        "-np", "-l", "en", "-sns", "-t", String(max(4, ProcessInfo.processInfo.activeProcessorCount - 2))]
         let err = Pipe()
         p.standardError = err
@@ -76,7 +78,14 @@ enum Transcriber {
                 out[out.count - 1].w += text
                 continue
             }
-            out.append(TimedWord(w: text, s: from / 1000, e: to / 1000))
+            // -ojf adds each token's probability; the word's confidence is its least certain token.
+            let probs = (seg["tokens"] as? [[String: Any]] ?? []).compactMap { t -> Double? in
+                // Special tokens and punctuation say nothing about whether the word itself was heard right.
+                guard let tx = t["text"] as? String, !tx.hasPrefix("[_"),
+                      !tx.trimmingCharacters(in: .whitespaces).allSatisfy({ $0.isPunctuation }) else { return nil }
+                return t["p"] as? Double
+            }
+            out.append(TimedWord(w: text, s: from / 1000, e: to / 1000, p: probs.min()))
         }
         return tighten(out, audio: buf)
     }

@@ -105,7 +105,8 @@ final class StagePolishModel: ObservableObject {
     @Published var playing = false
     @Published var exporting: Double?
     @Published var selectedZoom: String?
-    @Published var exportPreset = ExportPreset.h264
+    @Published var transcribing = false
+    let transcriptEdit = TranscriptEditModel()
     private var item: AVPlayerItem?
     private var built: CompositionBuilder.Built?
     private var observer: Any?
@@ -136,6 +137,11 @@ final class StagePolishModel: ObservableObject {
     /// The recording time at the playhead.
     var sourceTime: Double { timeMap.nearestSource(at: time) }
     var recordingDuration: Double { project.flatMap { StageProject.recordingSource($0)?.duration } ?? duration }
+    /// Where recording time `r` plays on the timeline (or, if it was cut, where the next kept part starts).
+    func timelineTime(_ r: Double) -> Double {
+        if let t = timeMap.timeline(r).first { return t }
+        return timeMap.pieces.first { $0.sourceIn > r }?.start ?? duration
+    }
     var layouts: [LayoutSegment] { project.map(StageProject.layouts) ?? [] }
 
     /// Preview renders at a smaller size than export (everything in the look scales with the output, so it
@@ -274,53 +280,83 @@ final class StagePolishModel: ObservableObject {
 
     // MARK: Export
 
-    func export() {
-        guard let p = project else { return }
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [exportPreset == .prores ? .quickTimeMovie : .mpeg4Movie]
-        panel.directoryURL = MediaLibrary.exports
-        panel.nameFieldStringValue = "\(p.id).\(exportPreset.fileExtension)"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        let look = look, preset = exportPreset
-        exporting = 0
-        Task {
-            do {
-                let comp = try StageCompositor.make(p, look: look)
-                try await ExportService.export(p, compositor: comp, audio: nil, preset: preset, to: url,
-                                               renderSize: comp.outputSize, fps: look.fps) { f in
-                    Task { @MainActor in self.exporting = f }
-                }
-                exporting = nil
-                state.message = "Exported \(url.lastPathComponent)"
-                NSWorkspace.shared.activateFileViewerSelecting([url])
-            } catch {
-                exporting = nil
-                state.message = "Export failed: \(error.localizedDescription)"
-            }
+    /// What Stage hands the exporter: the project rendered by its look, at the look's size and frame rate.
+    func exportJob() throws -> ExportJob {
+        guard let p = project else { throw VideoError.noVideoTrack }
+        let comp = try StageCompositor.make(p, look: look)
+        let s = FinishSettings.of(p)
+        return ExportJob(project: p, compositor: comp, naturalSize: comp.outputSize, naturalFPS: look.fps,
+                         captions: Captions.read(p.timeline), captionStyle: s.captionStyle)
+    }
+
+    func exportModel() -> ExportModel {
+        ExportModel(state: state, formats: [.h264, .hevc, .prores422, .prores422HQ, .gif, .m4a, .wav, .mp3]) { [weak self] _ in
+            guard let self else { throw VideoError.noVideoTrack }
+            return try self.exportJob()
         }
     }
 
-    /// Hand the exported video to Booth for a voice-over.
+    /// Render the polished video and open it in Booth, with lines drafted from what was said, to re-voice it.
     func sendToBooth() {
-        guard let p = project else { return }
-        let url = MediaLibrary.exports.appendingPathComponent("\(p.id)-polished.mp4")
-        let look = look
+        let job: ExportJob
+        do { job = try exportJob() } catch { state.message = error.localizedDescription; return }
         exporting = 0
         Task {
             do {
-                let comp = try StageCompositor.make(p, look: look)
-                try await ExportService.export(p, compositor: comp, audio: nil, preset: .h264, to: url,
-                                               renderSize: comp.outputSize, fps: look.fps) { f in
-                    Task { @MainActor in self.exporting = f }
-                }
+                try await Handoff.sendToBooth(job, state: state) { f in Task { @MainActor in self.exporting = f } }
                 exporting = nil
-                try await state.newProject(video: url, title: "\(p.title) (voice-over)")
             } catch {
                 exporting = nil
                 state.message = error.localizedDescription
             }
         }
     }
+
+    // MARK: Transcript
+
+    var transcript: Transcript? { project.flatMap(Transcript.of) }
+
+    /// The transcript's words still on the timeline, on the recording clock (what the editor shows and cuts).
+    var editableWords: [TimedWord] {
+        let map = timeMap
+        return (transcript?.words ?? []).filter { !map.timeline($0.s).isEmpty }
+    }
+
+    /// Words on the timeline, for captions.
+    var timelineWords: [TimedWord]? { project.flatMap { p in transcript?.timelineWords(p.timeline) } }
+
+    func transcribe() {
+        guard let p = project, let url = StageProject.recordingURL(p) else { return }
+        guard TranscriptionService.isAvailable else { state.message = "Transcription needs whisper: run scripts/install-models.sh"; return }
+        transcribing = true
+        Task {
+            do {
+                let words = try await Task.detached { try await Transcript.transcribe(recording: url) }.value
+                transcribing = false
+                guard var q = state.project, q.id == projectID else { return }
+                Transcript.save(Transcript(words: words), to: &q)
+                state.project = q
+                state.persist()
+                state.message = "\(words.count) words"
+            } catch {
+                transcribing = false
+                state.message = "Transcribe: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// Remove recording-clock `cuts` from the timeline (everything but zooms and layouts, which follow the
+    /// recording), then rebuild the preview.
+    func applyCuts(_ cuts: [CutRange]) {
+        state.updateTimeline("Cut \(cuts.count) from transcript") { tl in
+            let role = tl.track(role: TrackRole.picture) != nil ? TrackRole.picture : StageTrack.screen
+            tl.rippleDelete(tl.timelineRanges(for: cuts, through: role), except: [ZoomSegment.trackRole, LayoutSegment.trackRole])
+        }
+        rebuild()
+    }
+
+    /// Rebuild the player item (after the composition itself changed, e.g. cuts).
+    func rebuild() { Task { await buildItem() } }
 }
 
 // MARK: - Views
@@ -494,12 +530,8 @@ struct StageInspector: View {
                     Text("720p").tag(720.0); Text("1080p").tag(1080.0); Text("1440p").tag(1440.0); Text("4K").tag(2160.0)
                 }
                 Picker("Frame rate", selection: bind(\.fps)) { Text("30").tag(30.0); Text("60").tag(60.0) }
-                Picker("Format", selection: $model.exportPreset) {
-                    Text("MP4 (H.264)").tag(ExportPreset.h264); Text("MP4 (HEVC)").tag(ExportPreset.hevc)
-                    Text("MOV (ProRes)").tag(ExportPreset.prores)
-                }
                 HStack {
-                    Button("Export…") { model.export() }.disabled(model.exporting != nil)
+                    ExportButton(make: { model.exportModel() }).disabled(model.exporting != nil)
                     Button("Voice it in Booth") { model.sendToBooth() }.disabled(model.exporting != nil)
                         .help("Export, then open the result in Booth to record a voice-over with the teleprompter")
                 }
@@ -565,6 +597,24 @@ struct StageInspector: View {
                 }
                 LabeledSlider("Loudness", value: bind(\.audio.micLUFS), range: -24 ... -10, format: "%.0f LUFS")
                 LabeledSlider("System audio", value: bind(\.audio.systemGainDb), range: -30...6, format: "%.0f dB")
+                FinishAudioSection()
+            }
+            Section("Transcript") {
+                HStack {
+                    Button(model.transcript == nil ? "Transcribe" : "Transcribe Again") { model.transcribe() }
+                        .disabled(model.transcribing)
+                    if model.transcribing { ProgressView().controlSize(.small) }
+                    Spacer()
+                    if let t = model.transcript { Text("\(t.words.count) words").font(.caption).foregroundStyle(.secondary) }
+                }
+                if model.transcript != nil {
+                    TranscriptEditor(words: model.editableWords, model: model.transcriptEdit,
+                                     seek: { model.seek(model.timelineTime($0)) },
+                                     apply: { model.applyCuts($0) })
+                }
+            }
+            Section("Captions") {
+                CaptionsSection(transcriptWords: { model.timelineWords }, hasScript: false)
             }
         }
         .formStyle(.grouped)

@@ -185,6 +185,45 @@ exported, in any order:
   X, ⌫, ⇧⌫, ←/→, =/−) work while the timeline has focus, through a key-catching view, so they never reach a text field.
 
 
+### Finishing (`Core/Captions.swift`, `CaptionRenderer.swift`, `TranscriptEdit.swift`, `Transcript.swift`, `AudioFinishing.swift`, `ExportEncoder.swift`, `FinishViews.swift`)
+
+Shared by every mode. A project's choices live in `documents["finish"]` (`FinishSettings`: leveler, fades, music,
+caption style and source, the last export settings), read leniently so fields added later don't break old projects.
+
+- **Captions.** `Captions.segment(words, rules)` cuts timed words into captions: a break at each pause over
+  `pauseBreak`, at sentence ends, at a comma once a caption is mostly full, and before it needs more than `maxLines`
+  lines of `maxCharsPerLine` or runs past `maxDuration`. `Captions.fromLines` makes them from Booth's timed lines.
+  They live on the `captions` track, one text clip each, with word times in the clip's params
+  (`Captions.read` / `Captions.write`). `Caption.setText` keeps timing: a word-for-word fix keeps each word's time, a
+  rewrite spreads the new words across the caption. `Captions.srt` / `.vtt` write files.
+- **Burned-in captions.** `CaptionRenderer.overlay(captions, style, at:t, size:)` draws the caption showing at t (the
+  spoken word highlighted, faded at each end). `CaptionedCompositor(base:captions:style:)` puts that over any
+  compositor's picture, which is how every mode burns captions in.
+- **Edit by transcript.** Pure functions from words to `CutRange`s on the words' clock: `remove(indices:)` (a run of
+  words and the pause after it), `fillers(rules)` (um/uh always; "like", "so", "you know"… only when set off by a
+  pause or comma, or when whisper was unsure of them), `tightenPauses(longerThan:to:)`, `merge`, `map(t, through:)`.
+  `Timeline.timelineRanges(for:through:)` turns source-clock cuts into timeline ranges, and
+  `Timeline.rippleDelete(ranges, except:)` removes them: media clips split and keep their source positions, text and
+  effect clips shorten, captions keep their word timing, and tracks in `except` (Stage's zooms and layouts, timed on
+  the recording) are left alone. A Stage project's transcript (`documents["transcript"]`) is on the recording clock,
+  so it survives cuts; `Transcript.timelineWords` maps it to the timeline.
+- **Audio finishing.** `AudioFinishing.finish(voice, project:)` runs after the voice chain: an optional leveler (a
+  slow gain toward a short-term target), the music bed (looped with crossfades, faded, ducked under the voice by
+  `Ducker` from voice activity with attack, release and hold), fades, a return to the voice chain's loudness, and a
+  −1 dBTP limiter.
+- **Export.** `ExportService.export(job, settings:, to:)` takes an `ExportJob` (project, compositor, optional finished
+  soundtrack, natural size and fps, captions and their style) and `ExportSettings` (format, size, fps, quality, GIF
+  options, caption files, burn-in, filename template). Video goes through `AVAssetWriter` so bitrate (H.264) and
+  quality (HEVC) are set, ProRes 422/HQ, GIF through ImageIO, audio as M4A, WAV or MP3 (via LAME when installed).
+  Exporting is cancellable (cancel the task). `ExportSheet` / `ExportButton(make:)` is the UI.
+- **Handoff.** `Handoff.sendToBooth(job, state:)` renders an H.264 into the exports folder and opens it in Booth with
+  lines drafted from the transcript (or a transcription of the mix).
+
+**Cutting Room hooks in by:** building an `ExportJob` with its compositor and passing it to
+`ExportButton(make: { ExportModel(state:formats:makeJob:) })`; calling `TranscriptEdit` + `Timeline.rippleDelete`
+for transcript cuts (and `TranscriptEditor` for the UI); `Captions.read/write` and `CaptionsSection` for captions;
+`FinishAudioSection` for music and levels; and `Handoff.sendToBooth` for voicing.
+
 ### 5. Shared services (`Core/Services.swift`)
 
 - **TranscriptionService**: speech to words (whisper.cpp with tightened word edges), words to lines (a break at each
@@ -267,3 +306,9 @@ Run `scripts/build.sh release`, then:
   restores the project byte for byte, the frame at a click against the unedited recording, blur, an export, and
   that 2× audio keeps its pitch. It writes snapshot PNGs and the edited project;
   `Booth render-cutting-room <project.json> <out.png> [clip id] [px/s]` draws the timeline and inspector for it.
+- **`Booth finish-test <out-dir> [project]`** checks finishing: caption segmenting rules, SRT/VTT round trips and
+  caption edits; filler and pause cuts and ripple delete; the leveler (loud/quiet spread) and ducking (depth, attack,
+  release); every export preset's duration, frame rate, size and bitrate ordering, HEVC quality, GIF frames and loop,
+  audio-only files with caption sidecars; burned captions (a frame PNG to look at) with music and the leveler; a
+  Stage cut exported and compared frame-for-frame with the uncut recording; and, given a Booth project (on a copy),
+  that project exported at 720p with its script burned in.

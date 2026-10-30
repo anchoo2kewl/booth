@@ -34,7 +34,7 @@ A project flows Stage → Cutting Room → Booth, but any project opens in any m
 - Zoom and layout segments editable as clips (add, drag, resize, level, target point).
 - Annotations: text, arrows, boxes, highlight, blur/pixelate redaction; keystroke overlay; click effects and sounds; spotlight and magnifier; simple transitions (dissolve, fade through black, slide, zoom).
 
-## Phase 4: shared finishing
+## Phase 4: shared finishing (done; in Booth and Stage, with the API Cutting Room uses in docs/ARCHITECTURE.md)
 - Captions: transcript → SRT/VTT, burned-in captions with word highlight.
 - Edit by transcript: delete words to cut, remove fillers and long pauses.
 - Audio: leveler, fades, music with ducking under voice.

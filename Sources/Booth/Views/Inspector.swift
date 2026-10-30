@@ -15,6 +15,8 @@ struct Inspector: View {
                     Divider()
                     finishSection(p)
                     Divider()
+                    captionsAndMusic(p)
+                    Divider()
                     prompterSection
                 }
             }
@@ -158,8 +160,9 @@ struct Inspector: View {
                 Text("Processed audio is missing or older than the latest take.").font(.caption).foregroundStyle(.orange)
             }
             HStack {
-                Button { state.exportVideo() } label: { Label("Export video…", systemImage: "film") }
+                ExportButton(make: { state.boothExportModel() })
                     .disabled(!p.hasComposite || state.busy != nil)
+                    .help("MP4, ProRes, GIF or audio; captions burned in or saved beside it")
                 if let path = p.scriptPath {
                     Button("Save to .md") { state.saveScript() }
                         .disabled(!p.lines.contains { $0.text != $0.original } && p.structureEdited != true)
@@ -169,6 +172,17 @@ struct Inspector: View {
                         .help("Save the lines as .md (Booth script, linked from then on), .srt, .vtt or .txt")
                 }
             }
+        }
+    }
+
+    /// Captions (from the script or from what was said) and the soundtrack's finishing: leveler, fades, music.
+    @ViewBuilder
+    private func captionsAndMusic(_ p: Project) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Captions").font(.headline)
+            CaptionsSection(transcriptWords: { state.project?.words }, hasScript: !p.lines.isEmpty)
+            Text("Music & levels").font(.headline).padding(.top, 6)
+            FinishAudioSection()
         }
     }
 
