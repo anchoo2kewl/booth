@@ -35,10 +35,18 @@ final class AppState: ObservableObject {
     private var recorder: Recorder?
 
     // MARK: Projects
+    /// Where .md scripts are imported from by default (a folder of scripts, e.g. the video-artifacts repo).
     @Published var scriptsDir = ProjectStore.scriptsDir
-    @Published var scripts: [URL] = []
-    @Published var projectIDs: Set<String> = []
+    @Published var projects: [ProjectSummary] = []
+    /// .md scripts in the scripts folder that aren't projects yet.
+    @Published var importableScripts: [URL] = []
     @Published var project: Project?
+    @Published var showNewProject = false
+    @Published var showPasteLines = false
+
+    // MARK: Mode
+    @Published var modeID = UserDefaults.standard.string(forKey: "mode") ?? "booth"
+    var mode: any BoothMode { Modes.mode(modeID) }
     @Published var presetName = "SM57"
     /// Output loudness for processing (LUFS). Saved with the project; the last value is the default for new ones.
     @Published var outputLUFS = UserDefaults.standard.object(forKey: "outputLUFS") as? Double ?? -14
@@ -81,7 +89,7 @@ final class AppState: ObservableObject {
     init() {
         refreshDevices()
         Devices.observe { [weak self] in Task { @MainActor in self?.refreshDevices() } }
-        refreshScripts()
+        refreshProjects()
         player.automaticallyWaitsToMinimizeStalling = false
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] t in
             MainActor.assumeIsolated { self?.tick(t.seconds) }
@@ -91,6 +99,10 @@ final class AppState: ObservableObject {
         })
         timers.append(Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.watchProject() }
+        })
+        // Projects made elsewhere (MCP create_project, another mode) show up in the list.
+        timers.append(Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { if self?.recording == nil { self?.refreshProjects() } }
         })
         if let last = UserDefaults.standard.string(forKey: "lastProject"), let p = ProjectStore.load(last) {
             show(p)
@@ -132,9 +144,25 @@ final class AppState: ObservableObject {
 
     // MARK: - Scripts & projects
 
-    func refreshScripts() {
-        scripts = ProjectStore.availableScripts(in: scriptsDir)
-        projectIDs = Set(ProjectStore.list().map(\.id))
+    func refreshProjects() {
+        let all = ProjectStore.list()
+        let fresh = all.map(ProjectSummary.init)
+        if fresh != projects { projects = fresh }
+        let ids = Set(all.map(\.id))
+        let paths = Set(all.compactMap(\.scriptPath))
+        let scripts = ProjectStore.availableScripts(in: scriptsDir).filter {
+            !paths.contains($0.path) && !ids.contains($0.deletingPathExtension().lastPathComponent)
+        }
+        if scripts != importableScripts { importableScripts = scripts }
+    }
+
+    // MARK: - Modes
+
+    func switchMode(_ id: String) {
+        guard recording == nil, id != modeID else { return }
+        if playing { player.pause(); playing = false }
+        modeID = id
+        UserDefaults.standard.set(id, forKey: "mode")
     }
 
     func chooseScriptsFolder() {
@@ -145,7 +173,7 @@ final class AppState: ObservableObject {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         ProjectStore.setScriptsDir(url)
         scriptsDir = url
-        refreshScripts()
+        refreshProjects()
     }
 
     func openScriptPanel() {
@@ -163,11 +191,43 @@ final class AppState: ObservableObject {
                 let p = try await ProjectStore.open(script: script)
                 try ProjectStore.save(p)
                 show(p)
-                refreshScripts()
+                refreshProjects()
                 loadReferenceIfNeeded()
             } catch {
                 message = error.localizedDescription
             }
+        }
+    }
+
+    /// Open a project from the list (re-syncing its .md first, if it has one).
+    func openProject(_ id: String) {
+        guard recording == nil, id != project?.id else { return }
+        guard var p = ProjectStore.load(id) else { message = "Couldn't read project \(id)"; refreshProjects(); return }
+        if (try? ProjectStore.refresh(&p)) == true { try? ProjectStore.save(p) }
+        show(p)
+        loadReferenceIfNeeded()
+    }
+
+    /// A new project for any video, optionally with lines, shown in Booth. Stage and Cutting Room call this to
+    /// hand a finished video over for voicing.
+    @discardableResult
+    func newProject(video: URL, title: String? = nil, lines: [ScriptLine] = []) async throws -> Project {
+        let p = try await ProjectStore.create(video: video, title: title, lines: lines)
+        show(p)
+        refreshProjects()
+        switchMode("booth")
+        return p
+    }
+
+    func trashProject(_ id: String) {
+        guard recording == nil else { return }
+        do {
+            try ProjectStore.trash(id)
+            if project?.id == id { project = nil; player.replaceCurrentItem(with: nil); fits = [:] }
+            refreshProjects()
+            message = "Moved \(id) to the Trash"
+        } catch {
+            message = error.localizedDescription
         }
     }
 
@@ -244,10 +304,148 @@ final class AppState: ObservableObject {
     }
 
     func saveScript() {
-        guard let p = project else { return }
+        guard var p = project else { return }
+        guard let path = p.scriptPath else { exportLinesPanel(); return }
         do {
-            try ScriptParser.writeBack(p.lines, to: URL(fileURLWithPath: p.scriptPath))
-            message = "Saved edits to \(URL(fileURLWithPath: p.scriptPath).lastPathComponent)"
+            try ProjectStore.commit(&p)
+            project = p
+            seenStamp = ProjectStore.modified(p.id)
+            message = "Saved lines to \(URL(fileURLWithPath: path).lastPathComponent)"
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    // MARK: - Editing lines
+
+    /// Run a line edit on the open project; select the line it returns, save, and refit.
+    private func editLines(_ f: (inout Project) throws -> Int?) {
+        guard recording == nil, var p = project else { return }
+        do {
+            let n = try f(&p)
+            project = p
+            if let n { selectedLine = n } else if let s = selectedLine, p.line(s) == nil { selectedLine = p.lines.last?.n }
+            wordSel = nil
+            persist()
+            refreshProjects()
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    func addLine(text: String = "") {
+        editLines { try LineEdit.add(&$0, text: text, at: time) }
+    }
+
+    func deleteLine() {
+        guard let n = selectedLine else { return }
+        editLines { try LineEdit.delete(&$0, line: n); return nil }
+    }
+
+    func splitLine() {
+        guard let n = selectedLine else { return }
+        let k = wordSel?.lowerBound
+        editLines { try LineEdit.split(&$0, line: n, beforeWord: k.flatMap { $0 > 0 ? $0 : nil }) }
+    }
+
+    func mergeLine() {
+        guard let n = selectedLine else { return }
+        editLines { try LineEdit.merge(&$0, line: n) }
+    }
+
+    /// Set the selected line's start or finish to the playhead (mark in / mark out).
+    func markLine(start: Bool) {
+        guard let n = selectedLine else { return }
+        let t = time
+        editLines { try LineEdit.setTimes(&$0, line: n, start: start ? t : nil, finish: start ? nil : t) }
+    }
+
+    func setLineTimes(_ n: Int, start: Double? = nil, finish: Double? = nil) {
+        editLines { try LineEdit.setTimes(&$0, line: n, start: start, finish: finish) }
+    }
+
+    func nudgeLine(_ n: Int, start ds: Double = 0, finish df: Double = 0) {
+        editLines { try LineEdit.nudge(&$0, line: n, start: ds, finish: df) }
+    }
+
+    /// Replace the open project's lines (asks first when it already has some).
+    func replaceLines(_ lines: [ScriptLine], source: String) {
+        guard var p = project, recording == nil else { return }
+        if !p.lines.isEmpty {
+            let a = NSAlert()
+            a.messageText = "Replace the \(p.lines.count) lines in \(p.title)?"
+            a.informativeText = "Lines from \(source) take their place. Your recordings stay as they are."
+            a.addButton(withTitle: "Replace")
+            a.addButton(withTitle: "Cancel")
+            guard a.runModal() == .alertFirstButtonReturn else { return }
+        }
+        p.lines = lines.map { var l = $0; l.finish = min(l.finish, p.videoDuration); return l }
+        LineEdit.renumber(&p)
+        p.unmapped = nil
+        p.structureEdited = true
+        project = p
+        selectedLine = p.lines.first?.n
+        wordSel = nil
+        persist()
+        refreshProjects()
+        message = "\(lines.count) line\(lines.count == 1 ? "" : "s") from \(source)"
+    }
+
+    func importLinesPanel() {
+        guard let p = project else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = LineImport.fileExtensions.compactMap { .init(filenameExtension: $0) }
+        panel.directoryURL = scriptsDir
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            replaceLines(try LineImport.lines(from: url, duration: p.videoDuration), source: url.lastPathComponent)
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    func pasteLines(_ text: String, split: LineImport.Split) {
+        guard let p = project else { return }
+        let lines = LineImport.spread(LineImport.pieces(text, split: split), duration: p.videoDuration)
+        guard !lines.isEmpty else { message = "Nothing to add: the text is empty"; return }
+        replaceLines(lines, source: "pasted text")
+    }
+
+    func draftLinesFromSpeech() {
+        guard let p = project, busy == nil else { return }
+        busy = "Transcribing the video's speech…"
+        Task {
+            do {
+                let lines = try await Task.detached { try await ProjectStore.draftLines(fromAudioOf: p.videoURL, duration: p.videoDuration) }.value
+                busy = nil
+                replaceLines(lines, source: "the video's speech")
+            } catch {
+                busy = nil
+                message = error.localizedDescription
+            }
+        }
+    }
+
+    /// Export lines as .md, .srt, .vtt or .txt. Exporting an .md for a project without a script links it.
+    func exportLinesPanel() {
+        guard var p = project else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = p.id + ".md"
+        panel.directoryURL = scriptsDir
+        panel.allowedContentTypes = LineImport.Format.allCases.compactMap { .init(filenameExtension: $0.rawValue) }
+        panel.message = "Choose .md (a Booth script), .srt or .vtt (subtitles) or .txt by the file's extension."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let format = LineImport.Format(rawValue: url.pathExtension.lowercased()) ?? .md
+        do {
+            if format == .md && p.scriptPath == nil {
+                try ProjectStore.link(&p, script: url)
+                project = p
+                seenStamp = ProjectStore.modified(p.id)
+                message = "Saved \(url.lastPathComponent); the project now syncs with it"
+            } else {
+                try LineImport.export(p, as: format, scriptDir: url.deletingLastPathComponent()).write(to: url, atomically: true, encoding: .utf8)
+                message = "Exported \(url.lastPathComponent)"
+            }
         } catch {
             message = error.localizedDescription
         }

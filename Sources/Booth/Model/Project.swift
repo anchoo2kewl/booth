@@ -19,9 +19,10 @@ struct Pass: Codable, Identifiable, Hashable {
 
 /// A script being voiced: the edited lines, the video, every pass, and the transcription of the composite.
 struct Project: Codable, Identifiable {
-    var id: String                       // script file stem
+    var id: String                       // folder name under ProjectStore.root (the script's stem for imported scripts)
     var title: String
-    var scriptPath: String
+    /// The .md script this project is synced with, if any. Projects made from a video alone have none.
+    var scriptPath: String?
     var videoPath: String
     var referencePath: String?
     var videoDuration: Double
@@ -41,6 +42,8 @@ struct Project: Codable, Identifiable {
     var scriptHash: String?
     /// Lines whose times the .md leaves blank (filled in evenly until they're mapped).
     var unmapped: [Int]?
+    /// Lines were added, removed, split or merged since the .md was last written.
+    var structureEdited: Bool?
 
     var dir: URL { ProjectStore.root.appendingPathComponent(id, isDirectory: true) }
     var passesDir: URL { dir.appendingPathComponent("passes", isDirectory: true) }
@@ -67,7 +70,7 @@ struct Project: Codable, Identifiable {
 }
 
 enum ProjectError: LocalizedError {
-    case notFound(String), noLine(Int), noComposite, noWords, noVideo(String)
+    case notFound(String), noLine(Int), noComposite, noWords, noVideo(String), noScript(String)
     var errorDescription: String? {
         switch self {
         case let .notFound(r): return "No project '\(r)'. Open the script first (open_script)."
@@ -75,6 +78,7 @@ enum ProjectError: LocalizedError {
         case .noComposite: return "Nothing recorded yet"
         case .noWords: return "Those words have no timing yet: transcribe the take first"
         case let .noVideo(s): return "\(s) isn't tagged to a video yet. Tag one first (attach_video, or Tag Video in the app)."
+        case let .noScript(id): return "\(id) has no .md script linked. Export the lines instead (export_script), which can also link one."
         }
     }
 }
@@ -139,7 +143,7 @@ enum ProjectStore {
         let all = list()
         if ref == "latest", let p = all.first { return p }
         let stem = URL(fileURLWithPath: ref).deletingPathExtension().lastPathComponent
-        if var p = all.first(where: { $0.id == ref || $0.id == stem || $0.title == ref || $0.scriptPath == ref }) {
+        if var p = all.first(where: { $0.id == ref || $0.id == stem || $0.title == ref || ($0.scriptPath != nil && $0.scriptPath == ref) }) {
             if (try? refresh(&p)) == true { try? save(p) }
             return p
         }
@@ -184,7 +188,8 @@ enum ProjectStore {
     /// if the .md still has that line's old text. Returns whether anything changed.
     @discardableResult
     static func refresh(_ p: inout Project) throws -> Bool {
-        let url = URL(fileURLWithPath: p.scriptPath)
+        guard let path = p.scriptPath else { return false }
+        let url = URL(fileURLWithPath: path)
         guard let h = hash(url), h != p.scriptHash else { return false }
         let parsed = try ScriptParser.parse(url, duration: nil)
         let old = Dictionary(uniqueKeysWithValues: p.lines.map { ($0.n, $0) })
@@ -209,11 +214,78 @@ enum ProjectStore {
 
     /// Write the project's lines (text and times) into the .md, so the .md stays the source of truth.
     static func commit(_ p: inout Project) throws {
-        let url = URL(fileURLWithPath: p.scriptPath)
+        guard let path = p.scriptPath else { throw ProjectError.noScript(p.id) }
+        let url = URL(fileURLWithPath: path)
         try ScriptParser.writeBack(p.lines, to: url)
         for i in p.lines.indices { p.lines[i].original = p.lines[i].text }
         p.scriptHash = hash(url)
+        p.structureEdited = nil
         try save(p)
+    }
+
+    /// Link a project to an .md (writing its lines there): from then on the .md and the project stay in sync.
+    static func link(_ p: inout Project, script url: URL) throws {
+        try LineImport.export(p, as: .md, scriptDir: url.deletingLastPathComponent()).write(to: url, atomically: true, encoding: .utf8)
+        p.scriptPath = url.path
+        for i in p.lines.indices { p.lines[i].original = p.lines[i].text }
+        p.scriptHash = hash(url)
+        p.structureEdited = nil
+        try save(p)
+    }
+
+    // MARK: - New projects
+
+    /// A project for any video. Lines can be empty: they're added in the app or over MCP.
+    static func create(video: URL, title: String? = nil, lines: [ScriptLine] = []) async throws -> Project {
+        guard FileManager.default.fileExists(atPath: video.path) else { throw ProjectError.notFound(video.path) }
+        let dur = try await AVURLAsset(url: video).load(.duration).seconds
+        guard dur.isFinite, dur > 0 else { throw VideoError.noVideoTrack }
+        let stem = cleanStem(video)
+        let id = uniqueID(slug(title ?? stem))
+        var p = Project(id: id, title: title ?? stem.replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " "),
+                        scriptPath: nil, videoPath: video.path, referencePath: nil, videoDuration: dur, lines: [])
+        p.lines = lines
+        LineEdit.renumber(&p)
+        for i in p.lines.indices {
+            p.lines[i].finish = min(p.lines[i].finish, dur)
+            p.lines[i].start = min(p.lines[i].start, max(0, p.lines[i].finish - LineEdit.minWindow))
+        }
+        try save(p)
+        return p
+    }
+
+    /// The video's own speech, grouped into lines at pauses: a starting point for re-voicing a narrated video.
+    static func draftLines(fromAudioOf video: URL, duration: Double) async throws -> [ScriptLine] {
+        let audio = try await VideoAudio.decode(video, rate: 16000)
+        let words = try Transcriber.words(audio)
+        guard !words.isEmpty else { throw LineImport.ImportError.noSpeech }
+        return LineImport.fromWords(words, duration: duration)
+    }
+
+    static func cleanStem(_ video: URL) -> String {
+        var stem = video.deletingPathExtension().lastPathComponent
+        for suffix in ["-1080p60", "-1080p30", "-1080p", "-720p", "-4k"] where stem.hasSuffix(suffix) { stem = String(stem.dropLast(suffix.count)) }
+        return stem
+    }
+
+    static func slug(_ s: String) -> String {
+        let allowed = Set("abcdefghijklmnopqrstuvwxyz0123456789-")
+        let lowered = s.lowercased().replacingOccurrences(of: " ", with: "-").replacingOccurrences(of: "_", with: "-")
+        let out = String(lowered.filter { allowed.contains($0) })
+            .replacingOccurrences(of: "-+", with: "-", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        return out.isEmpty ? "project" : out
+    }
+
+    static func uniqueID(_ base: String) -> String {
+        var id = base, k = 2
+        while FileManager.default.fileExists(atPath: root.appendingPathComponent(id).path) { id = "\(base)-\(k)"; k += 1 }
+        return id
+    }
+
+    /// Move a project folder (recordings included) to the Trash.
+    static func trash(_ id: String) throws {
+        try FileManager.default.trashItem(at: root.appendingPathComponent(id, isDirectory: true), resultingItemURL: nil)
     }
 
     /// Tag a script to a video: rewrite its "Record over" link and re-sync.
@@ -519,4 +591,25 @@ enum ProjectStore {
     }
 
     static func r2(_ v: Double) -> Double { (v * 100).rounded() / 100 }
+}
+
+/// What the project list shows, without holding every project's words and passes in memory.
+struct ProjectSummary: Identifiable, Equatable {
+    var id: String
+    var title: String
+    var duration: Double
+    var lineCount: Int
+    var recorded: Bool
+    var script: String?
+    var updated: Date
+
+    init(_ p: Project) {
+        id = p.id
+        title = p.title
+        duration = p.videoDuration
+        lineCount = p.lines.count
+        recorded = !p.passes.isEmpty
+        script = p.scriptPath.map { URL(fileURLWithPath: $0).lastPathComponent }
+        updated = p.updated
+    }
 }

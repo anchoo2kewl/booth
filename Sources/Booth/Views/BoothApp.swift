@@ -14,13 +14,14 @@ struct BoothApp: App {
 
     var body: some Scene {
         WindowGroup("Booth") {
-            MainView()
+            RootView()
                 .environmentObject(state)
                 .frame(minWidth: 1100, minHeight: 720)
         }
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("Open Script…") { state.openScriptPanel() }.keyboardShortcut("o")
+                Button("New Project…") { state.showNewProject = true }.keyboardShortcut("n")
+                Button("Import Script…") { state.openScriptPanel() }.keyboardShortcut("o")
             }
             CommandMenu("Take") {
                 Button(state.playing ? "Pause" : "Play") { state.togglePlay() }
@@ -30,6 +31,20 @@ struct BoothApp: App {
                     .keyboardShortcut("l", modifiers: [.command, .shift])
                 Button("Redub Selected Words") { state.redubWords() }.keyboardShortcut("w", modifiers: [.command, .shift])
                 Button("Stop") { state.stop() }.keyboardShortcut(.escape, modifiers: [])
+            }
+            CommandMenu("Mode") {
+                ForEach(Array(Modes.all.enumerated()), id: \.offset) { i, m in
+                    Button(m.title) { state.switchMode(m.id) }
+                        .keyboardShortcut(KeyEquivalent(Character(String(i + 1))), modifiers: .command)
+                }
+                Divider()
+                ForEach(state.mode.commands) { c in
+                    if let key = c.key {
+                        Button(c.title) { c.action(state) }.keyboardShortcut(key, modifiers: c.modifiers)
+                    } else {
+                        Button(c.title) { c.action(state) }
+                    }
+                }
             }
             CommandGroup(after: .windowArrangement) {
                 OpenPrompterButton()
@@ -42,6 +57,21 @@ struct BoothApp: App {
                 .frame(minWidth: 600, minHeight: 300)
                 .background(Color.black)
         }
+    }
+}
+
+/// The window's content: whichever mode is active, with the mode switcher in the toolbar.
+struct RootView: View {
+    @EnvironmentObject var state: AppState
+
+    var body: some View {
+        state.mode.makeView(state)
+            .toolbar {
+                ToolbarItem(placement: .principal) { ModePicker() }
+            }
+            .sheet(isPresented: $state.showNewProject) { NewProjectSheet().environmentObject(state) }
+            .sheet(isPresented: $state.showPasteLines) { PasteLinesSheet().environmentObject(state) }
+            .overlay(alignment: .bottom) { StatusBar() }
     }
 }
 
@@ -69,11 +99,15 @@ struct MainView: View {
             if state.project != nil {
                 ProjectView()
             } else {
-                ContentUnavailableView("Pick a script", systemImage: "text.alignleft",
-                                       description: Text("Scripts come from \(state.scriptsDir.path)"))
+                ContentUnavailableView {
+                    Label("Pick a project", systemImage: "text.alignleft")
+                } description: {
+                    Text("A project is a video and the lines you read over it. Start one from any video.")
+                } actions: {
+                    Button("New Project…") { state.showNewProject = true }
+                }
             }
         }
-        .overlay(alignment: .bottom) { StatusBar() }
     }
 }
 
@@ -103,36 +137,80 @@ struct Sidebar: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            List(selection: Binding(get: { state.project?.id }, set: { id in
-                if let id, let url = state.scripts.first(where: { $0.deletingPathExtension().lastPathComponent == id }) {
-                    state.open(url)
-                }
-            })) {
+            List(selection: Binding(get: { state.project?.id }, set: { id in if let id { state.openProject(id) } })) {
                 Section {
-                    ForEach(state.scripts, id: \.self) { url in
-                        let id = url.deletingPathExtension().lastPathComponent
-                        HStack {
-                            Text(id)
-                            Spacer()
-                            if state.projectIDs.contains(id) {
-                                Image(systemName: "waveform").foregroundStyle(.secondary).font(.caption)
+                    if state.projects.isEmpty {
+                        Text("No projects yet").foregroundStyle(.secondary)
+                    }
+                    ForEach(state.projects) { p in
+                        ProjectRow(project: p)
+                            .tag(p.id)
+                            .contextMenu {
+                                Button("Show in Finder") {
+                                    NSWorkspace.shared.activateFileViewerSelecting([ProjectStore.root.appendingPathComponent(p.id)])
+                                }
+                                Divider()
+                                Button("Move to Trash…", role: .destructive) { confirmTrash(p) }
                             }
-                        }
-                        .tag(id)
                     }
                 } header: {
                     HStack {
-                        Text("Scripts")
+                        Text("Projects")
                         Spacer()
-                        Button { state.chooseScriptsFolder() } label: { Image(systemName: "folder") }
-                            .buttonStyle(.plain).help("Choose scripts folder")
-                        Button { state.refreshScripts() } label: { Image(systemName: "arrow.clockwise") }
-                            .buttonStyle(.plain).help("Rescan")
+                        Button { state.showNewProject = true } label: { Image(systemName: "plus") }
+                            .buttonStyle(.plain).help("New project from a video (⌘N)")
+                        Button { state.openScriptPanel() } label: { Image(systemName: "square.and.arrow.down") }
+                            .buttonStyle(.plain).help("Import a Booth .md script (⌘O)")
+                    }
+                }
+                if !state.importableScripts.isEmpty {
+                    Section {
+                        ForEach(state.importableScripts, id: \.self) { url in
+                            Button { state.open(url) } label: {
+                                Label(url.deletingPathExtension().lastPathComponent, systemImage: "doc.text")
+                            }
+                            .buttonStyle(.plain)
+                            .help("Make a project from \(url.lastPathComponent)")
+                        }
+                    } header: {
+                        HStack {
+                            Text("Scripts in \(state.scriptsDir.lastPathComponent)")
+                            Spacer()
+                            Button { state.chooseScriptsFolder() } label: { Image(systemName: "folder") }
+                                .buttonStyle(.plain).help("Choose the scripts folder")
+                        }
                     }
                 }
             }
             Divider()
             InputPanel().padding(12)
+        }
+    }
+
+    private func confirmTrash(_ p: ProjectSummary) {
+        let a = NSAlert()
+        a.messageText = "Move “\(p.title)” to the Trash?"
+        a.informativeText = "Its recordings go with it. The video\(p.script.map { " and \($0)" } ?? "") stay where they are."
+        a.addButton(withTitle: "Move to Trash")
+        a.addButton(withTitle: "Cancel")
+        if a.runModal() == .alertFirstButtonReturn { state.trashProject(p.id) }
+    }
+}
+
+struct ProjectRow: View {
+    let project: ProjectSummary
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(project.title).lineLimit(1)
+                Spacer()
+                if project.recorded {
+                    Image(systemName: "waveform").foregroundStyle(.secondary).font(.caption)
+                }
+            }
+            Text("\(ScriptParser.format(project.duration)) · \(project.lineCount) line\(project.lineCount == 1 ? "" : "s")\(project.script.map { " · \($0)" } ?? "")")
+                .font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
         }
     }
 }

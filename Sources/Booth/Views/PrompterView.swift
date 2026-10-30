@@ -28,7 +28,7 @@ struct PrompterView: View {
                     .padding(.vertical, large ? 32 : 18)
                     .scaleEffect(x: state.mirror ? -1 : 1, y: 1)
             } else {
-                Text("Pick a script").foregroundStyle(.gray)
+                Text(state.project == nil ? "Pick a project" : "No lines yet: add one, or import or draft them").foregroundStyle(.gray)
             }
         }
         .foregroundStyle(.white)

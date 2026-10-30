@@ -184,9 +184,11 @@ enum ScriptParser {
         return total
     }
 
+    /// "0:04.4", with a second decimal only when the time needs one (lines Booth places sit 50 ms apart).
     static func format(_ t: Double) -> String {
-        let m = Int(t) / 60
-        return String(format: "%d:%04.1f", m, t - Double(m * 60))
+        let cs = Int((max(0, t) * 100).rounded())
+        let m = cs / 6000, rest = Double(cs - m * 6000) / 100
+        return cs % 10 == 0 ? String(format: "%d:%04.1f", m, rest) : String(format: "%d:%05.2f", m, rest)
     }
 
     // MARK: - Writing
@@ -199,6 +201,9 @@ enum ScriptParser {
     }
 
     static func write(_ lines: [ScriptLine], into md: String) -> String {
+        // Lines added, removed, split or merged: the .md's rows no longer match one to one, so rebuild them.
+        let existing = Set(table(md).map(\.n)).union(table(md).isEmpty ? Set(numbered(md).map(\.n)) : [])
+        if existing != Set(lines.map(\.n)) { return rebuild(lines, in: md) }
         let byN = Dictionary(uniqueKeysWithValues: lines.map { ($0.n, $0) })
         var cols: [String: Int]?
         var out: [String] = []
@@ -234,6 +239,32 @@ enum ScriptParser {
         let table = renderTable(lines)
         let at = out.firstIndex { $0.trimmingCharacters(in: .whitespaces).first.map { $0.isNumber } ?? false } ?? out.count
         out.insert(contentsOf: table + [""], at: at)
+        return out.joined(separator: "\n")
+    }
+
+    /// Replace the timing table's rows and the numbered "lines only" list with the current lines, in place,
+    /// keeping everything else in the .md (title, links, notes) as it was.
+    static func rebuild(_ lines: [ScriptLine], in md: String) -> String {
+        var out: [String] = []
+        var inTable = false, tableDone = false, listDone = false, sawHeader = false
+        for raw in md.components(separatedBy: "\n") {
+            let t = raw.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("|") {
+                let names = cells(t).map { $0.lowercased() }
+                if !sawHeader && names.contains("#") && names.contains("read") { sawHeader = true; inTable = true; continue }
+                if inTable { continue }   // separator and data rows
+            } else if inTable {
+                inTable = false
+                if !tableDone { out.append(contentsOf: renderTable(lines)); tableDone = true }
+            }
+            if let dot = t.firstIndex(of: "."), Int(t[..<dot]) != nil, t[t.index(after: dot)...].hasPrefix(" ") {
+                if !listDone { out.append(contentsOf: lines.map { "\($0.n). \($0.text)" }); listDone = true }
+                continue
+            }
+            out.append(raw)
+        }
+        if inTable && !tableDone { out.append(contentsOf: renderTable(lines)); tableDone = true }
+        if !tableDone { out.append(""); out.append(contentsOf: renderTable(lines)) }
         return out.joined(separator: "\n")
     }
 

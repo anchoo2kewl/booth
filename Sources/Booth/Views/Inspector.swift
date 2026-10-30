@@ -35,6 +35,14 @@ struct Inspector: View {
                 Text("\(ScriptParser.format(l.start))–\(ScriptParser.format(l.finish))  ·  \(String(format: "%.1f s", l.window))")
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
+            TimeRow(label: "Start", value: l.start,
+                    set: { state.setLineTimes(l.n, start: $0) },
+                    nudge: { state.nudgeLine(l.n, start: $0) },
+                    mark: { state.markLine(start: true) })
+            TimeRow(label: "Finish", value: l.finish,
+                    set: { state.setLineTimes(l.n, finish: $0) },
+                    nudge: { state.nudgeLine(l.n, finish: $0) },
+                    mark: { state.markLine(start: false) })
             if let fit {
                 VStack(alignment: .leading, spacing: 3) {
                     FitBadge(fit: fit)
@@ -152,9 +160,14 @@ struct Inspector: View {
             HStack {
                 Button { state.exportVideo() } label: { Label("Export video…", systemImage: "film") }
                     .disabled(!p.hasComposite || state.busy != nil)
-                Button("Save script .md") { state.saveScript() }
-                    .disabled(!p.lines.contains { $0.text != $0.original })
-                    .help("Write your edited lines back into \(URL(fileURLWithPath: p.scriptPath).lastPathComponent)")
+                if let path = p.scriptPath {
+                    Button("Save to .md") { state.saveScript() }
+                        .disabled(!p.lines.contains { $0.text != $0.original } && p.structureEdited != true)
+                        .help("Write your lines back into \(URL(fileURLWithPath: path).lastPathComponent)")
+                } else {
+                    Button("Export lines…") { state.exportLinesPanel() }
+                        .help("Save the lines as .md (Booth script, linked from then on), .srt, .vtt or .txt")
+                }
             }
         }
     }
@@ -240,5 +253,34 @@ struct OutputLoudness: View {
             .help("Louder to the right. −14 LUFS suits video platforms; −16 is podcast level. The limiter keeps peaks under −1.5 dBFS.")
         }
         .disabled(state.busy != nil || state.presetName == "Raw")
+    }
+}
+
+/// One editable time: a field (m:ss.s), nudges of a tenth of a second, and "set to playhead".
+struct TimeRow: View {
+    let label: String
+    let value: Double
+    let set: (Double) -> Void
+    let nudge: (Double) -> Void
+    let mark: () -> Void
+    @StateObject private var text = LocalState("")
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(label).frame(width: 44, alignment: .leading).foregroundStyle(.secondary)
+            TextField("0:00.0", text: $text.value)
+                .font(.body.monospacedDigit())
+                .frame(width: 72)
+                .onAppear { text.value = ScriptParser.format(value) }
+                .onChange(of: value) { _, v in text.value = ScriptParser.format(v) }
+                .onSubmit {
+                    if let t = ScriptParser.time(text.value) { set(t) } else { text.value = ScriptParser.format(value) }
+                }
+            Button { nudge(-0.1) } label: { Image(systemName: "minus") }.help("0.1 s earlier")
+            Button { nudge(0.1) } label: { Image(systemName: "plus") }.help("0.1 s later")
+            Button { mark() } label: { Image(systemName: "scope") }.help("Set to the playhead")
+        }
+        .controlSize(.small)
+        .buttonStyle(.borderless)
     }
 }

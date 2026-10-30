@@ -87,20 +87,95 @@ struct LinesView: View {
 
     var body: some View {
         if let p = state.project {
-            ScrollViewReader { proxy in
-                List(selection: $state.selectedLine) {
-                    ForEach(p.lines) { l in
-                        LineRow(line: l, fit: state.fits[l.n], live: state.currentLine(at: state.time)?.n == l.n && (state.playing || state.recording != nil))
-                            .tag(l.n)
-                            .id(l.n)
+            VStack(spacing: 0) {
+                if p.lines.isEmpty {
+                    NoLinesView()
+                } else {
+                    ScrollViewReader { proxy in
+                        List(selection: $state.selectedLine) {
+                            ForEach(p.lines) { l in
+                                LineRow(line: l, fit: state.fits[l.n], live: state.currentLine(at: state.time)?.n == l.n && (state.playing || state.recording != nil))
+                                    .tag(l.n)
+                                    .id(l.n)
+                            }
+                        }
+                        .onChange(of: state.selectedLine) { _, _ in state.wordSel = nil }
+                        .onChange(of: state.currentLine(at: state.time)?.n) { _, n in
+                            if let n, state.playing || state.recording != nil { withAnimation { proxy.scrollTo(n, anchor: .center) } }
+                        }
                     }
                 }
-                .onChange(of: state.selectedLine) { _, _ in state.wordSel = nil }
-                .onChange(of: state.currentLine(at: state.time)?.n) { _, n in
-                    if let n, state.playing || state.recording != nil { withAnimation { proxy.scrollTo(n, anchor: .center) } }
-                }
+                Divider()
+                LineToolbar()
             }
         }
+    }
+}
+
+/// Add, split, merge, delete and time lines. Times come from the playhead, like marking in and out.
+struct LineToolbar: View {
+    @EnvironmentObject var state: AppState
+
+    var body: some View {
+        let sel = state.selectedLine.flatMap { state.project?.line($0) }
+        let isLast = sel != nil && sel?.n == state.project?.lines.last?.n
+        HStack(spacing: 6) {
+            Button { state.addLine() } label: { Label("Add", systemImage: "plus") }
+                .help("Add a line at the playhead (⇧⌘N)")
+            Button { state.splitLine() } label: { Label("Split", systemImage: "scissors") }
+                .disabled((sel?.words.count ?? 0) < 2)
+                .help("Split the selected line in two: before the picked word, else at the sentence break nearest the middle (⇧⌘K)")
+            Button { state.mergeLine() } label: { Label("Merge", systemImage: "arrow.triangle.merge") }
+                .disabled(sel == nil || isLast)
+                .help("Merge the selected line with the next one (⇧⌘J)")
+            Button { state.deleteLine() } label: { Label("Delete", systemImage: "trash") }
+                .disabled(sel == nil)
+                .help("Delete the selected line")
+            Divider().frame(height: 16)
+            Button { state.markLine(start: true) } label: { Label("Start", systemImage: "arrow.right.to.line") }
+                .disabled(sel == nil)
+                .help("Set the selected line's start to the playhead (⌘[)")
+            Button { state.markLine(start: false) } label: { Label("Finish", systemImage: "arrow.left.to.line") }
+                .disabled(sel == nil)
+                .help("Set the selected line's finish to the playhead (⌘])")
+            Spacer()
+            Menu {
+                Button("Import Lines…") { state.importLinesPanel() }
+                Button("Paste Lines…") { state.showPasteLines = true }
+                Button("Draft From the Video's Speech") { state.draftLinesFromSpeech() }
+                Divider()
+                Button("Export Lines…") { state.exportLinesPanel() }
+            } label: {
+                Label("Lines", systemImage: "text.badge.plus")
+            }
+            .fixedSize()
+        }
+        .labelStyle(.titleAndIcon)
+        .controlSize(.small)
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .disabled(state.recording != nil || state.busy != nil)
+    }
+}
+
+/// A project with no lines yet: ways to get some.
+struct NoLinesView: View {
+    @EnvironmentObject var state: AppState
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("No lines yet", systemImage: "text.alignleft")
+        } description: {
+            Text("Add lines as you watch, paste a script, import .md/.srt/.vtt/.txt, or draft them from the video's own speech.")
+        } actions: {
+            HStack {
+                Button("Add Line") { state.addLine() }
+                Button("Paste…") { state.showPasteLines = true }
+                Button("Import…") { state.importLinesPanel() }
+                Button("Draft From Speech") { state.draftLinesFromSpeech() }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

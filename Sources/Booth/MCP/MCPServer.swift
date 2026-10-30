@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 
 /// `Booth mcp`: a stdio JSON-RPC (MCP) server over the same projects the app shows.
@@ -45,7 +46,10 @@ enum MCPServer {
     }
 
     static let instructions = """
-    Booth records voice-overs onto silent videos from timed scripts. Workflow: list_scripts → open_script → \
+    Booth records voice-overs onto videos from timed lines. A project is any video plus lines (text with a start \
+    and finish in seconds). Make one with create_project (from a video, optionally with text, lines, an .srt/.vtt/.txt/.md \
+    file, or a draft from the video's speech), or from a Booth .md script with open_script. list_projects lists them. \
+    Edit lines with edit_line (text), add_line, delete_line, split_line, merge_line and set_line_times. Workflow: \
     check_fit (does each line fit its Start–Finish window at the reader's pace?) → edit_line to tighten lines \
     that run over (keep the meaning; the scripts' claims are checked, so don't add absolutes) → the person reads \
     in the app → transcribe to measure the real read → check_fit again → process_and_export. \
@@ -55,7 +59,36 @@ enum MCPServer {
     // MARK: - Tools
 
     static let tools: [[String: Any]] = [
-        tool("list_scripts", "List voice-over scripts (.md) available to open, and which already have projects.",
+        tool("list_projects", "List Booth projects: id, title, video, duration, line count, whether recorded, linked .md.", [:]),
+        tool("create_project", """
+             Create a project from any video. Lines come from (in order of precedence): `lines` (explicit), `import` (a .md, .srt, \
+             .vtt or .txt file), `text` (paragraphs, or sentences with split=sentences, spread over the video by length), \
+             or `draft_from_audio` (transcribe the video's own speech into lines). With none, the project starts empty.
+             """,
+             ["video": str("Path to the video file"), "title": str("Project title (default: from the file name)"),
+              "lines": ["type": "array", "description": "Lines: [{text, start?, finish?, onScreen?}] (seconds). Missing times are spread over the video.",
+                        "items": ["type": "object"]],
+              "import": str("Path to a .md, .srt, .vtt or .txt file to take lines from"),
+              "text": str("Plain text: one line per paragraph (or sentence)"),
+              "split": str("paragraphs (default) or sentences, for text and .txt"),
+              "draft_from_audio": bool("Transcribe the video's speech into lines")], required: ["video"]),
+        tool("add_line", "Add a line. With start (and finish) it goes there, clamped to the free gap; else at `at` seconds (default: end of the last line).",
+             ["project": str("Project id or 'latest'"), "text": str("Text to read"), "start": num("Start, seconds"),
+              "finish": num("Finish, seconds"), "at": num("Place it in the gap at this time"), "onScreen": str("What's on screen (note)")],
+             required: ["text"]),
+        tool("delete_line", "Delete a line; the rest are renumbered in time order.",
+             ["project": str("Project id or 'latest'"), "line": int("Line number")], required: ["line"]),
+        tool("set_line_times", "Set a line's start and/or finish (seconds), clamped between its neighbours and the video.",
+             ["project": str("Project id or 'latest'"), "line": int("Line number"), "start": num("New start"), "finish": num("New finish")],
+             required: ["line"]),
+        tool("split_line", "Split a line in two before a word (0-based index), else at the sentence break nearest the middle.",
+             ["project": str("Project id or 'latest'"), "line": int("Line number"), "word": int("Split before this word index")],
+             required: ["line"]),
+        tool("merge_line", "Merge a line with the one after it.",
+             ["project": str("Project id or 'latest'"), "line": int("Line number")], required: ["line"]),
+        tool("export_script", "Write the lines to a file: .md (Booth script; links it to the project if it has none), .srt, .vtt or .txt.",
+             ["project": str("Project id or 'latest'"), "path": str("Output path; the extension picks the format")], required: ["path"]),
+        tool("list_scripts", "List Booth .md scripts in a folder (default: the scripts folder), and which already have projects.",
              ["dir": str("Folder to list (default: the configured scripts folder)")]),
         tool("open_script", "Open a script as a project (reuses the existing project, keeping edits and recordings). Returns lines and fit.",
              ["path": str("Path to the .md script, or its name, e.g. ciso-ep1")], required: ["path"]),
@@ -155,9 +188,91 @@ enum MCPServer {
                     "lines": ProjectStore.fit(p).map(encode)]
 
         case "save_script":
-            let p = try project()
-            try ScriptParser.writeBack(p.lines, to: URL(fileURLWithPath: p.scriptPath))
-            return ["saved": p.scriptPath, "edited": p.lines.filter { $0.text != $0.original }.map(\.n)]
+            var p = try project()
+            guard let path = p.scriptPath else { throw ProjectError.noScript(p.id) }
+            let edited = p.lines.filter { $0.text != $0.original }.map(\.n)
+            try ProjectStore.commit(&p)
+            return ["saved": path, "edited": edited]
+
+        case "list_projects":
+            return ProjectStore.list().map { p -> [String: Any] in
+                var o: [String: Any] = ["id": p.id, "title": p.title, "video": p.videoPath, "duration": ProjectStore.r2(p.videoDuration),
+                                        "lines": p.lines.count, "recorded": p.hasComposite]
+                if let s = p.scriptPath { o["script"] = s }
+                return o
+            }
+
+        case "create_project":
+            guard let v = a["video"] as? String else { throw ToolError(message: "video is required") }
+            let video = URL(fileURLWithPath: (v as NSString).expandingTildeInPath)
+            let split = LineImport.Split(rawValue: a["split"] as? String ?? "paragraphs") ?? .paragraphs
+            let title = a["title"] as? String
+            let p = try blocking { () -> Project in
+                let dur = try await AVURLAsset(url: video).load(.duration).seconds
+                var lines: [ScriptLine] = []
+                if let given = a["lines"] as? [[String: Any]] {
+                    lines = try explicitLines(given, duration: dur)
+                } else if let imp = a["import"] as? String {
+                    lines = try LineImport.lines(from: URL(fileURLWithPath: (imp as NSString).expandingTildeInPath), duration: dur, split: split)
+                } else if let text = a["text"] as? String {
+                    lines = LineImport.spread(LineImport.pieces(text, split: split), duration: dur)
+                } else if a["draft_from_audio"] as? Bool == true {
+                    lines = try await ProjectStore.draftLines(fromAudioOf: video, duration: dur)
+                }
+                return try await ProjectStore.create(video: video, title: title, lines: lines)
+            }
+            return summary(p, fit: true)
+
+        case "add_line":
+            var p = try project()
+            guard let text = a["text"] as? String else { throw ToolError(message: "text is required") }
+            let at = num(a["at"]) ?? p.lines.last.map { $0.finish } ?? 0
+            let n = try LineEdit.add(&p, text: text, at: at, start: num(a["start"]), finish: num(a["finish"]),
+                                     onScreen: a["onScreen"] as? String ?? "")
+            try ProjectStore.save(p)
+            return ["added": n, "lines": lineList(p)]
+
+        case "delete_line":
+            var p = try project()
+            guard let n = a["line"] as? Int else { throw ToolError(message: "line is required") }
+            try LineEdit.delete(&p, line: n)
+            try ProjectStore.save(p)
+            return ["deleted": n, "lines": lineList(p)]
+
+        case "set_line_times":
+            var p = try project()
+            guard let n = a["line"] as? Int else { throw ToolError(message: "line is required") }
+            try LineEdit.setTimes(&p, line: n, start: num(a["start"]), finish: num(a["finish"]))
+            try ProjectStore.save(p)
+            return encode(ProjectStore.fit(p).first { $0.n == n }!)
+
+        case "split_line":
+            var p = try project()
+            guard let n = a["line"] as? Int else { throw ToolError(message: "line is required") }
+            try LineEdit.split(&p, line: n, beforeWord: a["word"] as? Int)
+            try ProjectStore.save(p)
+            return ["lines": lineList(p)]
+
+        case "merge_line":
+            var p = try project()
+            guard let n = a["line"] as? Int else { throw ToolError(message: "line is required") }
+            try LineEdit.merge(&p, line: n)
+            try ProjectStore.save(p)
+            return ["lines": lineList(p)]
+
+        case "export_script":
+            var p = try project()
+            guard let path = a["path"] as? String else { throw ToolError(message: "path is required") }
+            let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+            guard let format = LineImport.Format(rawValue: url.pathExtension.lowercased()) else {
+                throw ToolError(message: "Use a .md, .srt, .vtt or .txt path")
+            }
+            if format == .md && p.scriptPath == nil {
+                try ProjectStore.link(&p, script: url)
+                return ["written": url.path, "linked": true]
+            }
+            try LineImport.export(p, as: format, scriptDir: url.deletingLastPathComponent()).write(to: url, atomically: true, encoding: .utf8)
+            return ["written": url.path]
 
         case "analyze":
             let p = try project()
@@ -204,6 +319,33 @@ enum MCPServer {
         }
     }
 
+    static func num(_ v: Any?) -> Double? { (v as? Double) ?? (v as? Int).map(Double.init) }
+
+    static func lineList(_ p: Project) -> [[String: Any]] {
+        p.lines.map { ["n": $0.n, "start": $0.start, "finish": $0.finish, "text": $0.text] }
+    }
+
+    /// Lines given over MCP; any without times are spread over the gaps the timed ones leave.
+    static func explicitLines(_ given: [[String: Any]], duration: Double) throws -> [ScriptLine] {
+        let texts = given.map { ($0["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard given.allSatisfy({ num($0["start"]) != nil }) else {
+            // Untimed (or partly timed): spread all of them, then apply the times that were given.
+            var lines = LineImport.spread(texts, duration: duration)
+            for (i, g) in given.enumerated() {
+                if let s = num(g["start"]) { lines[i].start = s }
+                if let f = num(g["finish"]) { lines[i].finish = f }
+                lines[i].onScreen = g["onScreen"] as? String ?? ""
+            }
+            return lines
+        }
+        return given.enumerated().map { i, g in
+            let s = num(g["start"])!
+            let f = num(g["finish"]) ?? (s + max(1.5, Fit.estimate(texts[i], pace: Fit.defaultPace) + 0.4))
+            return ScriptLine(n: i + 1, start: s, finish: max(f, s + LineEdit.minWindow), onScreen: g["onScreen"] as? String ?? "",
+                              text: texts[i], original: texts[i])
+        }
+    }
+
     /// The reference read is transcribed once per project; it's what "the reference takes 3.1 s" comes from.
     static func ensureReference(_ p: inout Project) throws {
         guard p.referenceWords == nil, p.referencePath != nil, Transcriber.modelURL != nil else { return }
@@ -214,7 +356,7 @@ enum MCPServer {
 
     static func summary(_ p: Project, fit: Bool) -> [String: Any] {
         var o: [String: Any] = [
-            "id": p.id, "title": p.title, "script": p.scriptPath, "video": p.videoPath,
+            "id": p.id, "title": p.title, "script": p.scriptPath.map { $0 as Any } ?? NSNull(), "video": p.videoPath,
             "duration": ProjectStore.r2(p.videoDuration), "pace": ProjectStore.r2(p.pace), "paceSource": p.paceSource,
             "recorded": p.hasComposite, "transcribed": p.words != nil, "preset": p.preset,
             "passes": p.passes.map { ["id": $0.id, "kind": $0.kind.rawValue, "label": $0.label, "enabled": $0.enabled,
