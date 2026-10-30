@@ -1,0 +1,64 @@
+# Stage recording format (v1)
+
+A Stage recording is a folder, `<project dir>/recordings/<id>.boothrec/`, written by the capture layer and read by the compositor. Each stream is its own file, so any of them can be re-processed or replaced later.
+
+| File | Contents |
+|---|---|
+| `screen.mov` | Screen video, **cursor not drawn**. HEVC, native pixel size of the captured area, up to 60 fps, variable frame rate allowed (frames carry their own times). Fragmented so a crash keeps everything up to the last fragment. |
+| `camera.mov` | Optional. Camera video, H.264/HEVC, its own native size and rate. |
+| `mic.wav` | Optional. Mic, mono Float32 at the device rate (Booth's recorder). Raw: cleanup happens later. |
+| `system.m4a` | Optional. System audio, stereo AAC 48 kHz. |
+| `events.json` | Cursor, clicks, keys, scroll, windows (below). |
+| `recording.json` | Manifest (below). |
+| `cursors/<id>.png` | Each distinct cursor image seen, at its backing scale. |
+
+## Clock
+
+Every time in the folder is **seconds on the recording clock**: 0 is the host time of the first screen frame (`recording.json → clock.hostTimeZero`, mach host time in nanoseconds). Each file's first sample host time is stored in the manifest, so camera, mic and system audio are placed by `start = streamHostTime − hostTimeZero` (negative is allowed). Pause/resume removes the paused span from every stream and from events (the manifest lists the cuts it made in `pauses`, in wall time, for reference).
+
+## Coordinates
+
+Positions are in **pixels of `screen.mov`**, origin top-left, y down, as Double (sub-pixel). Points are converted with the display scale at capture time; events outside the captured area are kept (the cursor can leave a region or window), with their out-of-frame coordinates.
+
+## recording.json
+
+```json
+{
+  "version": 1,
+  "id": "20261030-101500",
+  "created": "2026-10-30T10:15:00Z",
+  "source": { "kind": "display" | "window" | "region",
+              "displayID": 1, "windowID": null, "app": null, "title": null,
+              "rectPoints": [x, y, w, h],          // in global screen points
+              "scale": 2.0, "pixelSize": [w, h] },
+  "clock": { "hostTimeZero": 123456789000 },
+  "duration": 42.6,
+  "streams": {
+    "screen": { "file": "screen.mov", "hostTimeStart": 123456789000, "fps": 60 },
+    "camera": { "file": "camera.mov", "hostTimeStart": 123456790000, "device": "FaceTime HD Camera" },
+    "mic":    { "file": "mic.wav",    "hostTimeStart": 123456788000, "device": "SM57 / Scarlett 2i2" },
+    "system": { "file": "system.m4a", "hostTimeStart": 123456789500 }
+  },
+  "markers": [ { "t": 12.3, "label": "" } ],
+  "pauses": [ { "wallStart": "…", "wallEnd": "…" } ]
+}
+```
+
+## events.json
+
+Arrays of rows, each sorted by time `t`:
+
+```json
+{
+  "version": 1,
+  "moves":   [ [t, x, y, "cursorId"] ],              // sampled every display refresh while the cursor moves
+  "clicks":  [ [t, x, y, "left"|"right"|"other", "down"|"up", clickCount] ],
+  "keys":    [ [t, keyCode, "chars", ["cmd","shift","alt","ctrl","fn"], "down"|"up"] ],
+  "scrolls": [ [t, x, y, dx, dy] ],
+  "windows": [ [t, "bundleID", "app", "title", [x, y, w, h]] ],   // frontmost window changes, rect in pixels of screen.mov
+  "cursors": { "cursorId": { "file": "cursors/arrow.png", "hotspot": [hx, hy], "size": [w, h], "system": "arrow" } }
+}
+```
+
+- `system` names a standard macOS cursor when one is recognised (arrow, iBeam, pointingHand, openHand, closedHand, resizeLeftRight, resizeUpDown, crosshair, …) so the compositor can draw its own high-resolution version. Otherwise the PNG is used.
+- Keys in secure input fields are not recorded (`chars` empty, keyCode 0) when macOS reports secure input.
