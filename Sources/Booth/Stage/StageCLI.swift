@@ -145,14 +145,14 @@ enum StageCLI {
             let look = StageLook.presets[0]
 
             // 1. Auto-zoom follows the rules, checked against an independent computation on a hand-made log.
-            var ev = RecordingEvents()
-            for t in [1.0, 2.0, 10.0, 18.6] { ev.clicks.append(.init(t: t, x: 100, y: 100, button: .left, down: true, count: 1)) }
+            var ev = EventLog()
+            for t in [1.0, 2.0, 10.0, 18.6] { ev.clicks.append(.init(t: t, x: 100, y: 100, button: "left", phase: "down", count: 1)) }
             let segs = AutoZoom.segments(events: ev, duration: 20, level: 2, includeTyping: false)
             let want: [(Double, Double)] = [(0.7, 4.5), (9.7, 12.5), (18.3, 19.2)]
             check(segs.count == want.count && zip(segs, want).allSatisfy { abs($0.start - $1.0) < 1e-9 && abs($0.end - $1.1) < 1e-9 },
                   "auto-zoom rules: clicks 1, 2, 10, 18.6 in 20 s → \(segs.map { String(format: "%.1f–%.1f", $0.start, $0.end) })")
             let real = AutoZoom.segments(events: doc.events, duration: doc.duration)
-            let downs = doc.events.clicks.filter(\.down).filter { $0.t <= doc.duration - 1 }
+            let downs = doc.events.clicks.filter(\.isDown).filter { $0.t <= doc.duration - 1 }
             let covered = downs.allSatisfy { c in real.contains { $0.start <= max(c.t - 0.3, 0.001) + 1e-9 && $0.end >= min(c.t + 2.5, doc.duration - 0.8) - 1e-9 } }
             let gaps = zip(real, real.dropFirst()).allSatisfy { $1.start - $0.end > AutoZoom.mergeGap }
             check(covered && gaps, "recording's zooms cover every click (−0.3/+2.5 s) and are > 2.5 s apart: "
@@ -218,6 +218,18 @@ enum StageCLI {
                 try r.writePNG(t: 0.5, to: out.appendingPathComponent("look-\(l.lowercased()).png"))
                 try r.writePNG(t: 5.4, to: out.appendingPathComponent("look-\(l.lowercased())-zoomed.png"))
             }
+
+            // Layouts: side by side, camera only, screen only (each fully settled, mid-segment).
+            let segs2 = [LayoutSegment(start: 0, end: 4, layout: .sideBySide), LayoutSegment(start: 4, end: 7, layout: .cameraOnly),
+                         LayoutSegment(start: 7, end: 9, layout: .screenOnly)]
+            let rl = try Renderer(recording: rec, look: look, layouts: segs2)
+            for (name, tt) in [("layout-side-by-side", 3.5), ("layout-camera-only", 6.5), ("layout-screen-only", 8.8)] {
+                try rl.writePNG(t: tt, to: out.appendingPathComponent("\(name).png"))
+            }
+            let side = rl.renderer.scene.geometry(at: 3.5), camOnly = rl.renderer.scene.geometry(at: 6.5)
+            check(side.camera.minX >= side.frame.maxX - 1 && camOnly.camera.width >= rl.renderer.size.width - 1
+                  && rl.renderer.scene.geometry(at: 8.8).cameraOpacity < 0.02,
+                  "layouts settle: camera beside the screen, filling the frame, then gone")
 
             // 6. Speed: pure rendering at 1080p (source frames decoded once), as the compositor does per frame.
             let n = 120

@@ -8,17 +8,18 @@ import Foundation
 
 enum StageProject {
     static let modeID = "stage"
-    static let recordingSource = "recording"
-    enum Role {
-        static let camera = "camera"
-        static let mic = "mic"
-        static let system = "system"
-    }
 
     /// Whether a project has a Stage recording to polish.
-    static func isStage(_ p: Project) -> Bool { p.timeline.source(recordingSource) != nil }
+    static func isStage(_ p: Project) -> Bool { recordingSource(p) != nil }
 
-    static func recordingURL(_ p: Project) -> URL? { p.timeline.source(recordingSource)?.url(in: p.dir) }
+    /// The recording the picture comes from: the one the picture clip points at, else the newest.
+    static func recordingSource(_ p: Project) -> MediaSource? {
+        let pic = p.timeline.track(role: TrackRole.picture)?.clips.first?.params?["recording"]?.string
+            ?? p.timeline.track(role: StageTrack.screen)?.clips.first?.params?["recording"]?.string
+        return p.timeline.source(pic) ?? p.timeline.sources.first { $0.kind == .recording }
+    }
+
+    static func recordingURL(_ p: Project) -> URL? { recordingSource(p)?.url(in: p.dir) }
 
     static func look(_ p: Project) -> StageLook { p.document(modeID, as: StageLook.self) ?? StageLook.presets[0] }
 
@@ -30,46 +31,38 @@ enum StageProject {
         (p.timeline.track(role: LayoutSegment.trackRole)?.clips ?? []).map(LayoutSegment.init(clip:))
     }
 
-    /// A project for a `.boothrec` folder: picture, camera, mic and system tracks placed on the recording clock,
-    /// auto-zoom segments generated, and the default look. Not saved; `create` saves it.
-    static func make(id: String, title: String, recording url: URL, look: StageLook = StageLook.presets[0]) throws -> Project {
-        let doc = try RecordingDocument.load(url)
-        guard let screen = doc.screenURL else { throw VideoError.noVideoTrack }
-        let dur = doc.duration
-        var p = Project(id: id, title: title, scriptPath: nil, videoPath: screen.path, referencePath: nil,
-                        videoDuration: dur, lines: [])
-        p.timeline.upsert(MediaSource(id: recordingSource, kind: .recording, path: url.path, duration: dur,
-                                      width: Int(doc.size.width), height: Int(doc.size.height),
-                                      frameRate: doc.manifest.streams["screen"]?.fps))
-        // Streams that started before or after the first screen frame are shifted onto the recording clock.
-        func place(_ stream: String, kind: Track.Kind, role: String, name: String, sourceKind: MediaSource.Kind) {
-            guard let f = doc.file(stream) else { return }
-            let start = doc.manifest.start(of: stream)
-            let len = (try? Blocking.run { try await AVURLAsset(url: f).load(.duration).seconds }) ?? dur
-            let a = max(0, start), b = min(dur, start + (len.isFinite ? len : dur))
-            guard b > a else { return }
-            p.timeline.upsert(MediaSource(id: stream, kind: sourceKind, path: f.path, duration: len))
-            p.timeline.withTrack(role: role, kind: kind, name: name) {
-                $0.clips = [Clip(id: stream, source: stream, sourceIn: a - start, start: a, end: b)]
-            }
+    /// Give a project with a recording what polishing needs: the look, auto zooms, a layout track. A no-op when
+    /// they're there already (so a recording made into a project by the recorder is ready to polish).
+    @discardableResult
+    static func prepare(_ p: inout Project) -> Bool {
+        guard isStage(p) else { return false }
+        var changed = false
+        if p.document(modeID, as: StageLook.self) == nil { try? p.setDocument(modeID, StageLook.presets[0]); changed = true }
+        if p.timeline.track(role: ZoomSegment.trackRole) == nil { regenerateZooms(&p); changed = true }
+        if p.timeline.track(role: LayoutSegment.trackRole) == nil {
+            p.timeline.withTrack(role: LayoutSegment.trackRole, kind: .effect, name: "Layout") { $0.clips = [] }
+            changed = true
         }
-        place("camera", kind: .video, role: Role.camera, name: "Camera", sourceKind: .video)
-        place("mic", kind: .audio, role: Role.mic, name: "Mic", sourceKind: .audio)
-        place("system", kind: .audio, role: Role.system, name: "System audio", sourceKind: .audio)
-        let zooms = look.zoom.auto
-            ? AutoZoom.segments(events: doc.events, duration: dur, level: look.zoom.level, includeTyping: look.zoom.includeTyping) : []
-        p.timeline.withTrack(role: ZoomSegment.trackRole, kind: .effect, name: "Zoom") { $0.clips = zooms.map(\.clip) }
-        p.timeline.withTrack(role: LayoutSegment.trackRole, kind: .effect, name: "Layout") { $0.clips = [] }
+        return changed
+    }
+
+    /// An unsaved project for a `.boothrec` folder (left where it is), ready to polish. For headless renders.
+    static func make(id: String, title: String, recording url: URL, look: StageLook = StageLook.presets[0]) throws -> Project {
+        let m = try RecordingFormat.readManifest(url)
+        guard m.streams["screen"] != nil else { throw VideoError.noVideoTrack }
+        var p = Project(id: id, title: title, scriptPath: nil, videoPath: url.appendingPathComponent(RecordingFormat.Stream.screen.file).path,
+                        referencePath: nil, videoDuration: max(m.duration, 0.1), lines: [])
+        p.addRecording(url, manifest: m, asPicture: true)
         try p.setDocument(modeID, look)
+        prepare(&p)
         return p
     }
 
-    /// Make and save a project for a recording.
+    /// A new saved project from a recording (moved into the project, as the recorder does), ready to polish.
     @discardableResult
     static func create(recording url: URL, title: String? = nil) throws -> Project {
-        let stem = url.deletingPathExtension().lastPathComponent
-        let p = try make(id: ProjectStore.uniqueID(ProjectStore.slug(title ?? "recording-\(stem)")),
-                         title: title ?? "Recording \(stem)", recording: url)
+        var p = try ProjectStore.create(recording: url, title: title)
+        prepare(&p)
         try ProjectStore.save(p)
         return p
     }
@@ -79,8 +72,8 @@ enum StageProject {
         guard let url = recordingURL(p), let doc = try? RecordingDocument.load(url) else { return }
         let look = look(p)
         let manual = zooms(p).filter { !$0.id.hasPrefix("auto-") }
-        let auto = AutoZoom.segments(events: doc.events, duration: doc.duration, level: look.zoom.level,
-                                     includeTyping: look.zoom.includeTyping)
+        let auto = (look.zoom.auto ? AutoZoom.segments(events: doc.events, duration: doc.duration, level: look.zoom.level,
+                                                       includeTyping: look.zoom.includeTyping) : [])
             .filter { a in !manual.contains { $0.start < a.end && a.start < $0.end } }
         let all = (manual + auto).sorted { $0.start < $1.start }
         p.timeline.withTrack(role: ZoomSegment.trackRole, kind: .effect, name: "Zoom") { $0.clips = all.map(\.clip) }
@@ -111,8 +104,8 @@ struct StageCompositor: Compositor {
     var outputSize: CGSize { renderer.scene.output }
 
     func renderFrame(_ r: FrameRequest) -> CIImage {
-        let screen = r.layers.first { $0.track.role == TrackRole.picture }
-        let camera = r.layers.first { $0.track.role == StageProject.Role.camera }
+        let screen = r.layers.first { $0.track.role == TrackRole.picture || $0.track.role == StageTrack.screen }
+        let camera = r.layers.first { $0.track.role == StageTrack.camera }
         // Recording time: the screen clip's source time (equal to timeline time until the recording is cut).
         let t = screen.map { $0.clip.sourceTime(r.time) } ?? r.time
         var img = renderer.render(t: t, screen: screen?.image, camera: camera?.image)
@@ -127,7 +120,7 @@ struct StageCompositor: Compositor {
     func renderAudio(_ project: Project, rate: Double) throws -> AudioBuffer {
         let n = Int(project.timeline.duration * rate)
         var out = [Float](repeating: 0, count: n)
-        if let mic = project.timeline.track(role: StageProject.Role.mic), !mic.isMuted {
+        if let mic = project.timeline.track(role: StageTrack.mic), !mic.isMuted {
             var m = try AudioMixer.render(track: mic, of: project, rate: rate)
             if let name = look.audio.micPreset, let preset = Preset.all.first(where: { $0.name == name }) {
                 m = try Processor.run(m, settings: preset.settings.withOutput(lufs: look.audio.micLUFS))
@@ -135,7 +128,7 @@ struct StageCompositor: Compositor {
             }
             for i in 0..<min(n, m.samples.count) { out[i] += m.samples[i] }
         }
-        if let sys = project.timeline.track(role: StageProject.Role.system), !sys.isMuted {
+        if let sys = project.timeline.track(role: StageTrack.system), !sys.isMuted {
             let s = try AudioMixer.render(track: sys, of: project, rate: rate).samples
             let g = Float(DSP.dbToGain(look.audio.systemGainDb))
             for i in 0..<min(n, s.count) { out[i] += s[i] * g }

@@ -7,24 +7,50 @@ import SwiftUI
 // zoom and layout segments, and an inspector with every look setting. Edits land in the project (the look in
 // documents["stage"], segments on their tracks) and the preview re-renders in place.
 
-/// The hook Stage mode shows: the Polish view for a project with a recording, otherwise `fallback` (the recorder).
-struct StagePolishHost<Fallback: View>: View {
+/// What Stage mode shows: the recorder, and for a project with a recording the Polish view, with a switch between.
+struct StagePolishHost<Recorder: View>: View {
     @ObservedObject var state: AppState
-    let fallback: Fallback
+    let recorder: Recorder
+    @StateObject private var showRecorder = LocalState(false)
 
     var body: some View {
-        if let p = state.project, StageProject.isStage(p) {
-            StagePolishView(state: state, projectID: p.id).id(p.id)
-        } else {
-            VStack(spacing: 18) {
-                fallback
-                HStack {
-                    Button("Open a Recording…") { StagePolish.openRecordingPanel(state) }
-                    Button("Try a Sample Recording") { StagePolish.openSample(state) }
+        VStack(spacing: 0) {
+            HStack {
+                Picker("Stage", selection: $showRecorder.value) {
+                    Text("Record").tag(true)
+                    Text("Polish").tag(false)
                 }
-                .padding(.bottom, 30)
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+                .disabled(!hasRecording)
+                Spacer()
+                Button("Open a Recording…") { StagePolish.openRecordingPanel(state) }
+                Button("Sample Recording") { StagePolish.openSample(state) }
+                    .help("A made-up screen recording with clicks and typing, to try the polish on")
+            }
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            Divider()
+            if let p = state.project, StageProject.isStage(p), !showRecorder.value {
+                StagePolishView(state: state, projectID: p.id).id(p.id)
+            } else {
+                recorder
             }
         }
+        .onAppear { prepare() }
+        .onChange(of: state.project?.id) { _, _ in prepare() }
+        .onChange(of: state.project?.timeline.sources.filter { $0.kind == .recording }.count) { _, _ in prepare() }
+    }
+
+    private var hasRecording: Bool { state.project.map(StageProject.isStage) ?? false }
+
+    /// A recording that just landed in the project (from the recorder) gets its look, zooms and layout track.
+    private func prepare() {
+        guard var p = state.project, StageProject.prepare(&p) else {
+            if !hasRecording { showRecorder.value = true }
+            return
+        }
+        state.project = p
+        state.persist()
+        showRecorder.value = false
     }
 }
 
@@ -54,7 +80,8 @@ enum StagePolish {
     /// A synthetic recording (a fake desktop with scripted cursor, clicks and typing) to try the polish on.
     static func openSample(_ state: AppState) {
         state.busy = "Making a sample recording…"
-        let url = MediaLibrary.recordings.appendingPathComponent("sample-\(Int(Date().timeIntervalSince1970)).boothrec")
+        let url = ProjectStore.recordingsFolder(for: nil)
+            .appendingPathComponent("sample-\(RecordingFormat.newID()).\(RecordingFormat.bundleExtension)")
         Task.detached {
             do {
                 try TestRecording.make(at: url)
@@ -107,8 +134,8 @@ final class StagePolishModel: ObservableObject {
     /// Preview renders at a smaller size than export (everything in the look scales with the output, so it
     /// looks the same, only cheaper).
     private func previewSize(_ l: StageLook, _ p: Project) -> CGSize {
-        let src = CGSize(width: p.timeline.source(StageProject.recordingSource)?.width ?? 1920,
-                         height: p.timeline.source(StageProject.recordingSource)?.height ?? 1080)
+        let src = CGSize(width: StageProject.recordingSource(p)?.width ?? 1920,
+                         height: StageProject.recordingSource(p)?.height ?? 1080)
         var small = l
         small.outputHeight = min(l.outputHeight, 720)
         return small.outputSize(screen: src)
@@ -120,7 +147,7 @@ final class StagePolishModel: ObservableObject {
             let comp = try StageCompositor.make(p, look: look, output: previewSize(look, p), blurTaps: 5)
             let b = try await CompositionBuilder.build(p, compositor: comp, renderSize: comp.outputSize, fps: min(look.fps, 60))
             // Preview sound: the mic and system audio as recorded (cleanup happens on export).
-            for role in [StageProject.Role.mic, StageProject.Role.system] {
+            for role in [StageTrack.mic, StageTrack.system] {
                 guard let tr = p.timeline.track(role: role), let c = tr.clips.first, let src = p.timeline.source(c.source) else { continue }
                 let a = AVURLAsset(url: src.url(in: p.dir))
                 if let at = try await a.loadTracks(withMediaType: .audio).first,
@@ -151,7 +178,7 @@ final class StagePolishModel: ObservableObject {
             guard let comp = try? StageCompositor.make(p, look: self.look, output: self.previewSize(self.look, p), blurTaps: 5) else { return }
             if comp.outputSize != old.renderSize { await self.buildItem(); return }
             let v = old.mutableCopy() as! AVMutableVideoComposition
-            v.instructions = [TimelineInstruction(range: CMTimeRange(start: .zero, duration: CompositionBuilder.cm(p.timeline.duration)),
+            v.instructions = [TimelineInstruction(range: CMTimeRange(start: .zero, duration: CMTimeMaximum(CompositionBuilder.cm(p.timeline.duration), b.composition.duration)),
                                                   trackIDs: Array(b.trackMap.keys), project: p, trackMap: b.trackMap, compositor: comp)]
             item.videoComposition = v
             if !self.playing {

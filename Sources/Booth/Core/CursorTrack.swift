@@ -52,8 +52,8 @@ final class CursorTrack: @unchecked Sendable {
     let settings: CursorSettings
     private struct Sample { var t: Double; var p: CGPoint; var cursor: String }
     private let samples: [Sample]
-    private let downs: [RecordingEvents.Click]
-    private let ups: [RecordingEvents.Click]
+    private let downs: [EventLog.Click]
+    private let ups: [EventLog.Click]
     private let keyDowns: [Double]
     private let mouseTimes: [Double]
     private let position: SpringSimulation?
@@ -64,7 +64,7 @@ final class CursorTrack: @unchecked Sendable {
     /// How long a click ring plays.
     static let ringDuration = 0.45
 
-    init(events: RecordingEvents, duration: Double, settings: CursorSettings) {
+    init(events: EventLog, duration: Double, settings: CursorSettings) {
         self.settings = settings
         self.duration = duration
         var s = events.moves.map { Sample(t: $0.t, p: CGPoint(x: $0.x, y: $0.y), cursor: $0.cursor) }
@@ -75,8 +75,8 @@ final class CursorTrack: @unchecked Sendable {
         s.sort { $0.t < $1.t }
         if settings.shakeThreshold > 0 { s = Self.removeShakes(s, threshold: settings.shakeThreshold) }
         samples = s
-        let downs = events.clicks.filter(\.down), ups = events.clicks.filter { !$0.down }
-        let keyDowns = events.keys.filter(\.down).map(\.t)
+        let downs = events.clicks.filter(\.isDown), ups = events.clicks.filter { !$0.isDown }
+        let keyDowns = events.keys.filter(\.isDown).map(\.t)
         self.downs = downs
         self.ups = ups
         self.keyDowns = keyDowns
@@ -121,7 +121,7 @@ final class CursorTrack: @unchecked Sendable {
         let id = samples.last(where: { $0.t <= t + settings.lead })?.cursor ?? samples[0].cursor
         var clicks: [(Double, CGPoint)] = []
         if settings.clickEffect != .none {
-            for d in downs where d.t <= t && t - d.t < Self.ringDuration && d.button != .other {
+            for d in downs where d.t <= t && t - d.t < Self.ringDuration && d.button != "other" {
                 clicks.append((t - d.t, CGPoint(x: d.x, y: d.y)))
             }
         }

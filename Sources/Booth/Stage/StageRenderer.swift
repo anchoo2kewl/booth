@@ -34,7 +34,7 @@ final class StageRenderer: @unchecked Sendable {
         var out = background(screen: screen, zoom: g.zoom)
         if g.cameraOpacity < 0.999 || scene.layout(at: t) != .cameraOnly {
             if let screen {
-                out = drawScreen(screen, rect: g.screen, previous: prev.screen, over: out)
+                out = drawScreen(screen, rect: g.screen, previous: prev.screen, clip: g.clip, over: out)
             }
             out = drawClicks(t: t, g: g, over: out)
             out = drawCursor(t: t, g: g, previous: prev, over: out)
@@ -147,19 +147,20 @@ final class StageRenderer: @unchecked Sendable {
     private var cornerRadius: CGFloat { look.padding <= 0.0001 ? 0 : CGFloat(look.cornerRadius) * k }
 
     /// The screen placed in `rect` (top-left origin), masked to its rounded shape.
-    private func screenLayer(_ screen: CIImage, _ rect: CGRect) -> (image: CIImage, mask: CIImage) {
+    private func screenLayer(_ screen: CIImage, _ rect: CGRect, clip: CGRect? = nil) -> (image: CIImage, mask: CIImage) {
         let r = ci(rect)
+        let visible = clip.map { ci(rect.intersection($0)) } ?? r
         let e = screen.extent
         let placed = screen.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY)
             .concatenating(CGAffineTransform(scaleX: r.width / e.width, y: r.height / e.height))
             .concatenating(CGAffineTransform(translationX: r.minX, y: r.minY)))
-        let mask = Shapes.roundedRect(r, radius: cornerRadius)
+        let mask = Shapes.roundedRect(visible, radius: cornerRadius)
         return (Shapes.masked(placed, by: mask), mask)
     }
 
-    private func drawScreen(_ screen: CIImage, rect: CGRect, previous: CGRect, over base: CIImage) -> CIImage {
+    private func drawScreen(_ screen: CIImage, rect: CGRect, previous: CGRect, clip: CGRect?, over base: CIImage) -> CIImage {
         var out = base
-        let (layer, mask) = screenLayer(screen, rect)
+        let (layer, mask) = screenLayer(screen, rect, clip: clip)
         if look.shadow.intensity > 0, look.padding > 0 {
             let a = look.shadow.angle * .pi / 180
             let d = CGFloat(look.shadow.distance) * k
@@ -183,7 +184,7 @@ final class StageRenderer: @unchecked Sendable {
                 let r = CGRect(x: rect.minX - (rect.minX - previous.minX) * u, y: rect.minY - (rect.minY - previous.minY) * u,
                                width: rect.width - (rect.width - previous.width) * u,
                                height: rect.height - (rect.height - previous.height) * u)
-                let tap = Shapes.faded(screenLayer(screen, r).image, 1 / Double(n))
+                let tap = Shapes.faded(screenLayer(screen, r, clip: clip).image, 1 / Double(n))
                 acc = acc.map { tap.applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: $0]) } ?? tap
             }
             out = acc!.composited(over: out)
@@ -191,7 +192,7 @@ final class StageRenderer: @unchecked Sendable {
             out = layer.composited(over: out)
         }
         if look.inset > 0 {
-            let r = ci(rect), w = CGFloat(look.inset) * k
+            let r = ci(clip.map { rect.intersection($0) } ?? rect), w = CGFloat(look.inset) * k
             let outer = Shapes.roundedRect(r, radius: cornerRadius)
             let inner = Shapes.roundedRect(r.insetBy(dx: w, dy: w), radius: max(0, cornerRadius - w))
             let rim = outer.applyingFilter("CISourceOutCompositing", parameters: [kCIInputBackgroundImageKey: inner])
@@ -205,23 +206,21 @@ final class StageRenderer: @unchecked Sendable {
 
     private func sprite(for id: String, height: CGFloat) -> CursorSprite {
         let info = scene.doc.events.cursors[id]
-        if look.cursor.redrawSystemCursors, let shape = CursorShape(system: info?.system) {
+        // Our own drawing for standard cursors (ids are system names when recognised).
+        if look.cursor.redrawSystemCursors, let shape = CursorShape(system: info?.system ?? id) {
             return scaled(CursorArt.sprite(shape, height: bucket(height)), to: height)
         }
-        if let info, info.file != nil {
-            lock.lock()
-            let cached = recordedCursors[id]
-            lock.unlock()
-            if let c = cached { return scaled(c, to: height, from: 256) }
-            if let img = scene.doc.cursorImage(id) {
-                // Size and hotspot are in pixels of the PNG, which is drawn at 2× the cursor's point size.
-                let sz = CGSize(width: info.size?.first ?? Double(img.width), height: info.size?.last ?? Double(img.height))
-                let hs = CGPoint(x: info.hotspot?.first ?? 0, y: info.hotspot?.last ?? 0)
-                // On our grid 32 units are 24 points; this cursor is sz.height / 2 points tall.
-                let s = CursorArt.sprite(recorded: img, hotspot: hs, recordedSize: sz, height: 256 * (sz.height / 2) / 24)
-                lock.lock(); recordedCursors[id] = s; lock.unlock()
-                return scaled(s, to: height, from: 256)
-            }
+        lock.lock()
+        let cached = recordedCursors[id]
+        lock.unlock()
+        if let c = cached { return scaled(c, to: height, from: 256) }
+        if let info, let img = scene.doc.cursorImage(id) {
+            // Size and hotspot are in pixels of the PNG, which is drawn at 2× the cursor's point size.
+            let sz = info.size.width > 0 ? info.size : CGSize(width: img.width, height: img.height)
+            // On our grid 32 units are 24 points; this cursor is sz.height / 2 points tall.
+            let s = CursorArt.sprite(recorded: img, hotspot: info.hotspot, recordedSize: sz, height: 256 * (sz.height / 2) / 24)
+            lock.lock(); recordedCursors[id] = s; lock.unlock()
+            return scaled(s, to: height, from: 256)
         }
         return scaled(CursorArt.sprite(.arrow, height: bucket(height)), to: height)
     }
@@ -241,7 +240,7 @@ final class StageRenderer: @unchecked Sendable {
     /// The cursor's height on the 32-unit grid, in output pixels: a 24-point pointer at the recording's scale,
     /// times the look's cursor scale, scaled with the screen.
     private func cursorHeight(_ screenRect: CGRect) -> CGFloat {
-        let displayScale = CGFloat(scene.doc.manifest.source.scale ?? 2)
+        let displayScale = CGFloat(scene.doc.manifest.source.scale)
         let source = 32 * 0.75 * displayScale * CGFloat(look.cursor.scale)
         return source * screenRect.height / scene.screenSize.height
     }

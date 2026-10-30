@@ -7,9 +7,15 @@ struct StageMode: BoothMode {
     let title = "Stage"
     let systemImage = "record.circle"
 
-    func makeView(_ state: AppState) -> AnyView {
-        // Polish hook: a project with a recording opens in the Polish view; otherwise the recorder (fallback) shows.
-        AnyView(StagePolishHost(state: state, fallback: ComingNextView(title: "Stage", systemImage: systemImage,
-                               summary: "Record your screen, camera and mic, then polish it: smooth cursor, zoom on clicks, a framed background. Coming next.")))
+    /// Recording, or (when the project has a recording) the Polish view, with a switch between them.
+    func makeView(_ state: AppState) -> AnyView { AnyView(StagePolishHost(state: state, recorder: StageView())) }
+
+    var commands: [ModeCommand] {
+        [
+            ModeCommand(title: "Start or Stop Recording", key: "2", modifiers: [.command, .shift]) { _ in StageController.shared.toggleRecord() },
+            ModeCommand(title: "Pause or Resume Recording", key: "p", modifiers: [.command, .shift]) { _ in StageController.shared.togglePause() },
+            ModeCommand(title: "Add Marker", key: "m", modifiers: [.command, .shift]) { _ in StageController.shared.mark() },
+            ModeCommand(title: "Select Area to Record…") { _ in StageController.shared.selectRegion() },
+        ]
     }
 }

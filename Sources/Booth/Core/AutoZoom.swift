@@ -56,14 +56,14 @@ enum AutoZoom {
     static let typingGap = 1.5, typingMinKeys = 3, typingHold = 1.5
 
     /// Zoom segments from the recording's clicks and typing bursts.
-    static func segments(events: RecordingEvents, duration: Double, level: Double = 2, includeTyping: Bool = true) -> [ZoomSegment] {
+    static func segments(events: EventLog, duration: Double, level: Double = 2, includeTyping: Bool = true) -> [ZoomSegment] {
         let lastStart = duration - 1.0, lastEnd = duration - 0.8
         var ranges: [(Double, Double)] = []
-        for c in events.clicks where c.down && c.t <= lastStart {
+        for c in events.clicks where c.isDown && c.t <= lastStart {
             ranges.append((max(c.t - before, 0.001), min(c.t + after, lastEnd)))
         }
         if includeTyping {
-            let downs = events.keys.filter { $0.down && !$0.chars.isEmpty }.map(\.t)
+            let downs = events.keys.filter { $0.isDown && !$0.chars.isEmpty }.map(\.t)
             var burst: [Double] = []
             func flush() {
                 if burst.count >= typingMinKeys, let a = burst.first, let b = burst.last, a <= lastStart {
@@ -98,11 +98,11 @@ struct ZoomFraming {
     private let fallback: [String: CGPoint]
     let screen: CGSize
 
-    init(segments: [ZoomSegment], events: RecordingEvents, screen: CGSize) {
+    init(segments: [ZoomSegment], events: EventLog, screen: CGSize) {
         self.screen = screen
         struct P { var t: Double; var p: CGPoint; var click: Bool }
         let all = (events.moves.map { P(t: $0.t, p: CGPoint(x: $0.x, y: $0.y), click: false) }
-                   + events.clicks.filter(\.down).map { P(t: $0.t, p: CGPoint(x: $0.x, y: $0.y), click: true) })
+                   + events.clicks.filter(\.isDown).map { P(t: $0.t, p: CGPoint(x: $0.x, y: $0.y), click: true) })
             .sorted { $0.t < $1.t }
         var groups: [String: [Group]] = [:], fallback: [String: CGPoint] = [:]
         for seg in segments where seg.mode == .auto {

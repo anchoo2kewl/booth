@@ -54,14 +54,15 @@ enum TestRecording {
         return p
     }
 
+    /// Cursor ids are system names, as the capture layer writes them.
     static func cursorID(at p: CGPoint) -> String {
-        if field.contains(p) { return "ibeam" }
-        if saveButton.contains(p) || sidebarRows.contains(where: { $0.contains(p) }) { return "hand" }
+        if field.contains(p) { return "iBeam" }
+        if saveButton.contains(p) || sidebarRows.contains(where: { $0.contains(p) }) { return "pointingHand" }
         return "arrow"
     }
 
-    static func events() -> RecordingEvents {
-        var e = RecordingEvents()
+    static func events() -> EventLog {
+        var e = EventLog()
         var times: [Double] = [0]
         for m in moves { var t = m.from.t; while t <= m.to.t + 1e-9 { times.append(t); t += 1 / fps } }
         var t = 4.9; while t < 5.12 { times.append(t); t += 1 / fps }
@@ -76,18 +77,19 @@ enum TestRecording {
         }
         for c in clickTimes {
             let p = cursorPosition(at: c)
-            e.clicks.append(.init(t: c, x: p.x, y: p.y, button: .left, down: true, count: 1))
-            e.clicks.append(.init(t: c + 0.08, x: p.x, y: p.y, button: .left, down: false, count: 1))
+            e.clicks.append(.init(t: c, x: p.x, y: p.y, button: "left", phase: "down", count: 1))
+            e.clicks.append(.init(t: c + 0.08, x: p.x, y: p.y, button: "left", phase: "up", count: 1))
         }
         for (i, ch) in typed.enumerated() {
             let t = typingStart + Double(i) * typingStep
-            e.keys.append(.init(t: t, code: 0, chars: String(ch), modifiers: [], down: true))
-            e.keys.append(.init(t: t + 0.05, code: 0, chars: String(ch), modifiers: [], down: false))
+            e.keys.append(.init(t: t, keyCode: 0, chars: String(ch), modifiers: [], phase: "down"))
+            e.keys.append(.init(t: t + 0.05, keyCode: 0, chars: String(ch), modifiers: [], phase: "up"))
         }
         e.windows = [.init(t: 0, bundleID: "com.example.notes", app: "Notes", title: "Release checklist", rect: window)]
-        e.cursors = ["arrow": .init(file: nil, hotspot: [4, 4], size: [17, 23], system: "arrow"),
-                     "ibeam": .init(file: nil, hotspot: [4, 9], size: [9, 18], system: "iBeam"),
-                     "hand": .init(file: nil, hotspot: [6, 1], size: [17, 20], system: "pointingHand")]
+        // No PNGs: these are standard cursors, which the compositor draws itself.
+        e.cursors = ["arrow": .init(file: "", hotspot: CGPoint(x: 8, y: 8), size: CGSize(width: 34, height: 46), system: "arrow"),
+                     "iBeam": .init(file: "", hotspot: CGPoint(x: 8, y: 18), size: CGSize(width: 18, height: 36), system: "iBeam"),
+                     "pointingHand": .init(file: "", hotspot: CGPoint(x: 12, y: 2), size: CGSize(width: 34, height: 40), system: "pointingHand")]
         return e
     }
 
@@ -97,22 +99,24 @@ enum TestRecording {
         let fm = FileManager.default
         try? fm.removeItem(at: dir)
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        try writeScreen(to: dir.appendingPathComponent("screen.mov"))
-        try writeCamera(to: dir.appendingPathComponent("camera.mov"))
-        try writeMic(to: dir.appendingPathComponent("mic.wav"))
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try enc.encode(events()).write(to: dir.appendingPathComponent("events.json"))
+        try writeScreen(to: dir.appendingPathComponent(RecordingFormat.Stream.screen.file))
+        try writeCamera(to: dir.appendingPathComponent(RecordingFormat.Stream.camera.file))
+        try writeMic(to: dir.appendingPathComponent(RecordingFormat.Stream.mic.file))
+        try events().write(to: dir.appendingPathComponent(RecordingFormat.eventsFile))
+        func stream(_ s: RecordingFormat.Stream, offset: Double, fps: Double?, device: String?, duration: Double) -> RecordingManifest.Stream {
+            RecordingManifest.Stream(file: s.file, hostTimeStart: UInt64(Int64(hostZero) + Int64(offset * 1e9)), fps: fps, device: device,
+                                     start: offset, duration: duration)
+        }
         let m = RecordingManifest(
-            version: 1, id: "test", created: ISO8601DateFormatter().string(from: Date()),
+            id: "test-\(RecordingFormat.newID())", created: Date(),
             source: .init(kind: "display", displayID: 1, windowID: nil, app: nil, title: nil,
-                          rectPoints: [0, 0, 1280, 800], scale: 2, pixelSize: [size.width, size.height]),
+                          rectPoints: [0, 0, 1280, 800], scale: 2, pixelSize: [Int(size.width), Int(size.height)]),
             clock: .init(hostTimeZero: hostZero), duration: duration,
-            streams: ["screen": .init(file: "screen.mov", hostTimeStart: hostZero, fps: fps, device: nil),
-                      "camera": .init(file: "camera.mov", hostTimeStart: hostZero - 50_000_000, fps: 30, device: "Test camera"),
-                      "mic": .init(file: "mic.wav", hostTimeStart: hostZero - 20_000_000, fps: nil, device: "Test mic")],
+            streams: ["screen": stream(.screen, offset: 0, fps: fps, device: nil, duration: duration),
+                      "camera": stream(.camera, offset: -0.05, fps: 30, device: "Test camera", duration: duration + 0.1),
+                      "mic": stream(.mic, offset: -0.02, fps: nil, device: "Test mic", duration: duration + 0.05)],
             markers: [.init(t: 3.3, label: "Typing")])
-        try enc.encode(m).write(to: dir.appendingPathComponent("recording.json"))
+        try RecordingFormat.encoder.encode(m).write(to: dir.appendingPathComponent(RecordingFormat.manifestFile))
     }
 
     private static func writer(_ url: URL, size: CGSize, codec: AVVideoCodecType) throws -> (AVAssetWriter, AVAssetWriterInput, AVAssetWriterInputPixelBufferAdaptor) {

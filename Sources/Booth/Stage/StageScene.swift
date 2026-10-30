@@ -53,6 +53,8 @@ struct StageGeometry {
     var screen: CGRect
     /// The un-zoomed screen frame for the current layout.
     var frame: CGRect
+    /// When set, the screen is cut to this area (side by side: its own half), even when zoomed.
+    var clip: CGRect?
     /// How far the screen is zoomed relative to its frame (1 = not zoomed).
     var zoom: Double
     var camera: CGRect
@@ -106,10 +108,11 @@ final class StageScene: @unchecked Sendable {
         let W = output.width, H = output.height
         let z = zoomSimStorage.value(at: t)
         var screen = CGRect(x: z[0] * W, y: z[1] * H, width: z[2] * W, height: z[3] * H)
-        let frame = layoutTarget(at: t).screen
+        let lt = layoutTarget(at: t)
+        let frame = lt.screen
         // Each edge springs on its own, so mid-move a zoomed screen could expose its edge for a moment; keep it covering.
         if screen.width > frame.width + 0.5, screen.height > frame.height + 0.5 {
-            let area = zoomArea(frame)
+            let area = lt.cell.union(frame)
             screen.origin.x = Self.clamp(screen.minX, size: screen.width, frame: frame, area: area, horizontal: true)
             screen.origin.y = Self.clamp(screen.minY, size: screen.height, frame: frame, area: area, horizontal: false)
         }
@@ -122,7 +125,7 @@ final class StageScene: @unchecked Sendable {
             let a = anchorPoint(look.camera.anchor, in: cam)
             cam = CGRect(x: a.x + (cam.minX - a.x) * k, y: a.y + (cam.minY - a.y) * k, width: cam.width * k, height: cam.height * k)
         }
-        return StageGeometry(screen: screen, frame: frame, zoom: zoom, camera: cam,
+        return StageGeometry(screen: screen, frame: frame, clip: layout(at: t) == .sideBySide ? lt.cell : nil, zoom: zoom, camera: cam,
                              cameraOpacity: hasCamera ? min(max(l[4], 0), 1) : 0, cameraRound: min(max(l[5], 0), 0.5))
     }
 
@@ -138,6 +141,8 @@ final class StageScene: @unchecked Sendable {
 
     private struct LayoutTarget {
         var screen: CGRect
+        /// The area the screen may fill when zoomed: the padded output, or its half when side by side.
+        var cell: CGRect
         var camera: CGRect
         var cameraOpacity: Double
         var cameraRound: Double
@@ -200,38 +205,39 @@ final class StageScene: @unchecked Sendable {
         let b = bubble()
         switch layout(at: t) {
         case .overlay:
-            return LayoutTarget(screen: framed, camera: b, cameraOpacity: 1, cameraRound: bubbleRound)
+            return LayoutTarget(screen: framed, cell: area, camera: b, cameraOpacity: 1, cameraRound: bubbleRound)
         case .screenOnly:
             // Shrink the bubble a little as it fades, so it leaves rather than vanishes.
-            return LayoutTarget(screen: framed, camera: b.insetBy(dx: b.width * 0.05, dy: b.height * 0.05), cameraOpacity: 0,
+            return LayoutTarget(screen: framed, cell: area, camera: b.insetBy(dx: b.width * 0.05, dy: b.height * 0.05), cameraOpacity: 0,
                                 cameraRound: bubbleRound)
         case .cameraOnly:
-            return LayoutTarget(screen: framed, camera: full, cameraOpacity: 1, cameraRound: 0)
+            return LayoutTarget(screen: framed, cell: area, camera: full, cameraOpacity: 1, cameraRound: 0)
         case .sideBySide:
             let gap = max(p * 0.6, 0.02 * min(W, H))
             if W >= H {
                 let split = (W - 2 * p - gap) * 0.66
                 let s = CGRect(x: p, y: p, width: split, height: H - 2 * p)
                 let c = CGRect(x: p + split + gap, y: p, width: W - 2 * p - split - gap, height: H - 2 * p)
-                return LayoutTarget(screen: fit(screenSize, in: s), camera: c, cameraOpacity: 1, cameraRound: 0.06)
+                return LayoutTarget(screen: fit(screenSize, in: s), cell: s, camera: c, cameraOpacity: 1, cameraRound: 0.06)
             } else {
                 let split = (H - 2 * p - gap) * 0.55
                 let s = CGRect(x: p, y: p, width: W - 2 * p, height: split)
                 let c = CGRect(x: p, y: p + split + gap, width: W - 2 * p, height: H - 2 * p - split - gap)
-                return LayoutTarget(screen: fit(screenSize, in: s), camera: c, cameraOpacity: 1, cameraRound: 0.06)
+                return LayoutTarget(screen: fit(screenSize, in: s), cell: s, camera: c, cameraOpacity: 1, cameraRound: 0.06)
             }
         }
     }
 
     /// The screen rect the zoom camera is heading for, and whether to cut there instantly.
     private func zoomTarget(at t: Double) -> (CGRect, Bool) {
-        let frame = layoutTarget(at: t).screen
+        let lt = layoutTarget(at: t)
+        let frame = lt.screen
         // An instant zoom cuts in at its start and out at its end.
         let instant = zooms.contains { $0.instant && ((t >= $0.start && t < $0.end) || (t >= $0.end && t < $0.end + 0.05)) }
         guard let seg = zoom(at: t), seg.level > 1.001, layout(at: t) != .cameraOnly else { return (frame, instant) }
         let f = framing.focus(seg, at: t)
         let fx = f.x / max(screenSize.width, 1), fy = f.y / max(screenSize.height, 1)
-        let area = zoomArea(frame)
+        let area = lt.cell.union(frame)
         // Zoomed in, the screen fills the whole padded area, even when its shape doesn't match the output's
         // (a landscape screen in a vertical video zooms further, rather than leaving bands of background).
         let fill = max(area.width / max(frame.width, 1), area.height / max(frame.height, 1))
@@ -240,11 +246,6 @@ final class StageScene: @unchecked Sendable {
         let x = Self.clamp(area.midX - fx * w, size: w, frame: frame, area: area, horizontal: true)
         let y = Self.clamp(area.midY - fy * h, size: h, frame: frame, area: area, horizontal: false)
         return (CGRect(x: x, y: y, width: w, height: h), instant)
-    }
-
-    /// The padded output: what a zoomed screen fills.
-    func zoomArea(_ frame: CGRect) -> CGRect {
-        CGRect(origin: .zero, size: output).insetBy(dx: padding, dy: padding).union(frame)
     }
 
     /// Position a zoomed screen's edge so it never shows past the screen: it covers the padded area along an axis

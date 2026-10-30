@@ -198,7 +198,7 @@ enum CompositionBuilder {
             v.customVideoCompositorClass = TimelineVideoCompositing.self
             v.frameDuration = CMTime(value: 1, timescale: CMTimeScale(fps.rounded()))
             v.renderSize = size
-            v.instructions = [TimelineInstruction(range: CMTimeRange(start: .zero, duration: cm(p.timeline.duration)),
+            v.instructions = [TimelineInstruction(range: CMTimeRange(start: .zero, duration: CMTimeMaximum(cm(p.timeline.duration), comp.duration)),
                                                   trackIDs: Array(map.keys), project: p, trackMap: map, compositor: compositor)]
             vc = v
         }

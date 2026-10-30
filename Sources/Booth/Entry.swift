@@ -12,6 +12,10 @@ enum Entry {
             process(Array(args.dropFirst()))
         } else if args.first == "selftest" {
             selftest(Array(args.dropFirst()))
+        } else if args.first == "events-test" {
+            StageTests.events(Array(args.dropFirst()))
+        } else if args.first == "record-test" {
+            StageTests.record(Array(args.dropFirst()))
         } else if let cmd = args.first, StageCLI.run(cmd, Array(args.dropFirst())) {
             exit(0)
         } else if args.first == "render-prompter" {
