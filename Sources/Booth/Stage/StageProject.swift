@@ -41,8 +41,11 @@ extension Project {
                                   metadata: ["recording": .string(recID), "stream": .string(stream.rawValue)])
             if stream == .screen { src.width = m.source.pixelSize.first; src.height = m.source.pixelSize.last }
             timeline.upsert(src)
-            let start = at + (s.start ?? 0)
-            let clip = Clip(id: srcID, source: srcID, sourceIn: 0, start: start, end: start + dur, label: m.id, role: stream.rawValue,
+            // A stream that began before the first screen frame (camera, mic) skips its lead-in rather than
+            // landing at a negative timeline time.
+            let offset = s.start ?? 0, skip = max(0, -offset)
+            let start = at + max(0, offset)
+            let clip = Clip(id: srcID, source: srcID, sourceIn: skip, start: start, end: min(at + m.duration, start + max(0.01, dur - skip)), label: m.id, role: stream.rawValue,
                             created: m.created,
                             params: ["recording": .string(recID), "stream": .string(stream.rawValue)])
             timeline.withTrack(role: role, kind: trackKind, name: name) { t in

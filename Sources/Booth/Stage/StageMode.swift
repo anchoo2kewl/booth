@@ -7,7 +7,8 @@ struct StageMode: BoothMode {
     let title = "Stage"
     let systemImage = "record.circle"
 
-    func makeView(_ state: AppState) -> AnyView { AnyView(StageView()) }
+    /// Recording, or (when the project has a recording) the Polish view, with a switch between them.
+    func makeView(_ state: AppState) -> AnyView { AnyView(StagePolishHost(state: state, recorder: StageView())) }
 
     var commands: [ModeCommand] {
         [

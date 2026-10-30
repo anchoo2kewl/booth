@@ -107,7 +107,11 @@ enum StageTests {
         var m2 = m; m2.streams["camera"] = .init(file: "camera.mov", hostTimeStart: 0, start: 0.1, duration: 3.3)
         p.addRecording(bundle, manifest: m2, asPicture: true)
         check(p.videoPath == bundle.appendingPathComponent("screen.mov").path && p.videoDuration == 3.5, "recording as the picture")
-        check(p.timeline.track(role: StageTrack.camera)?.clips.first?.start == 0.1 && p.timeline.track(role: StageTrack.mic)?.clips.first?.start == -0.02,
+        // A stream that began before the first screen frame starts at 0 and skips its lead-in (a composition can't
+        // hold negative times), so the mic at −0.02 s starts at 0 with its first 0.02 s skipped.
+        let micClip = p.timeline.track(role: StageTrack.mic)?.clips.first
+        check(p.timeline.track(role: StageTrack.camera)?.clips.first?.start == 0.1 && micClip?.start == 0
+              && abs((micClip?.sourceIn ?? 0) - 0.02) < 1e-9,
               "camera and mic placed by their stream offsets")
         check(p.timeline.sources.contains { $0.kind == .recording && $0.relative == true && $0.path == "recordings/test.boothrec" },
               "recording source is relative to the project")

@@ -3,7 +3,7 @@
 Booth is one app with three modes that share one project model:
 
 - **Booth** voices a video: a teleprompter over timed lines, full passes and punch-ins, fit checks, voice cleanup, export.
-- **Stage** records the screen, camera and mic, and polishes the result (not built yet).
+- **Stage** records the screen, camera and mic, and polishes the result.
 - **Cutting Room** edits on a multi-track timeline (not built yet).
 
 A project can be opened in any mode: Stage creates it, Cutting Room edits it, Booth voices it. Same project, same timeline.
@@ -88,7 +88,8 @@ Stage's `StageRecorder` runs them together and writes a `.boothrec` folder (`doc
 timeline a recording is a `.recording` source plus a source per stream; each clip made from it has
 `params.recording` (the folder's source id) and `params.stream`, so a compositor can find the cursor and click events
 for a screen clip. A project made from a recording has the screen as its `picture`; otherwise it goes on `stage.screen`.
-Camera, mic and system audio go on `stage.camera`, `stage.mic` and `stage.system`, placed by their offsets.
+Camera, mic and system audio go on `stage.camera`, `stage.mic` and `stage.system`, placed by their offsets (a stream
+that began before the first screen frame starts at 0 and skips its lead-in; every stream ends with the recording).
 
 ### 3. Effects and parameters (`Core/Effects.swift`, `Core/Param.swift`)
 
@@ -127,7 +128,30 @@ and each clip placed at its time, speed applied. If the compositor isn't passthr
 - `h264`, `hevc`, `prores`: re-encoded through the compositor.
 - `audioM4A`, `audioWAV`.
 
-It takes a finished soundtrack, or renders one with the compositor.
+It takes a finished soundtrack, or renders one with the compositor. `renderSize` and `fps` set the picture for rendered presets.
+
+### Stage polish (`Core/Spring.swift`, `Core/CursorTrack.swift`, `Core/AutoZoom.swift`, `Stage/Stage*.swift`)
+
+Everything that moves is a pure function of time, so a frame renders the same whether it's played, scrubbed or
+exported, in any order:
+
+- **SpringSimulation** steps a spring (stiffness, damping, mass, overshoot clamp) toward a target that changes over
+  time, in fixed 1 ms steps from time 0, caching a checkpoint every 0.25 s. Seeking costs at most 250 steps.
+- **CursorTrack** (from the recording's `EventLog`): one-sample shakes dropped, a spring-smoothed path that aims a
+  little ahead of the recording so it lands on clicks, hidden when idle or while typing, pressed on click, click
+  rings. **CursorArt** draws Booth's own vector cursors for standard system cursors; others use the recorded PNG.
+- **AutoZoom** makes zoom segments from clicks (−0.3 s … +2.5 s, merged within 2.5 s) and typing bursts.
+  **ZoomFraming** groups the activity inside a segment into regions that fit the zoomed view; the camera aims at a
+  region and holds until the action leaves it. Zoom segments are clips on the `zoom` effect track
+  (`ZoomSegment(clip:)`), layout segments (overlay, camera only, screen only, side by side) on `layout`.
+- **StageLook** is every style setting (background, padding, squircle corners, shadow, output shape and size, cursor,
+  zoom feel, camera bubble, audio cleanup), stored in `documents["stage"]`; looks save and load as JSON presets.
+- **StageScene** turns look + segments into per-frame geometry (screen rect, zoom, camera rect) through springs, and
+  never lets a zoomed screen show past its own edge. **StageRenderer** draws it with Core Image: background (with
+  depth and blur while zoomed), shadow, the masked screen with motion blur, click rings, the cursor with a trail, and
+  the camera. **StageCompositor** plugs that into `CompositionBuilder`, so preview and export are the same code;
+  its audio is the mic through the look's voice preset plus system audio.
+
 
 ### 5. Shared services (`Core/Services.swift`)
 
@@ -201,3 +225,8 @@ Run `scripts/build.sh release`, then:
   - an HEVC export through the custom compositor with a keyframed effect, checked by measuring frame brightness
   - WAV and M4A exports
 - **`BOOTH_PROJECTS_DIR=<copy> Booth mcp`** runs the MCP tools against a copy of your projects.
+- **`Booth make-test-recording <dir>`** writes a synthetic `.boothrec` (a fake desktop, scripted cursor, clicks,
+  typing, a shake, a camera and a mic) and **`Booth stage-check <boothrec> <out-dir>`** checks Stage polish: the
+  auto-zoom rules, cursor smoothing and hiding, frame determinism, zoom edges, layouts, and an export's duration, frame
+  rate and size, and writes snapshot PNGs. `Booth render-frame <boothrec> <t> <out.png> [look]` and
+  `Booth render-test <boothrec> <out> [look] [height] [fps] [h264|hevc|prores]` render single frames and exports.

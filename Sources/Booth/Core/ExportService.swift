@@ -42,7 +42,9 @@ enum ExportService {
 
     /// Export a project. `audio` is a finished soundtrack to use (Booth passes its processed take); without one,
     /// the compositor renders the mix.
+    /// `renderSize` and `fps` set the picture for rendered presets (default: the source's).
     static func export(_ p: Project, compositor: any Compositor, audio: URL?, preset: ExportPreset, to url: URL,
+                       renderSize: CGSize? = nil, fps: Double? = nil,
                        progress: (@Sendable (Double) -> Void)? = nil) async throws {
         try? FileManager.default.removeItem(at: url)
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("booth-export-\(UUID().uuidString).wav")
@@ -70,7 +72,7 @@ enum ExportService {
             try await run(comp, videoComposition: nil, preset: AVAssetExportPresetAppleM4A, type: .m4a, to: url, progress: progress)
 
         case .h264, .hevc, .prores:
-            let built = try await CompositionBuilder.build(p, compositor: compositor)
+            let built = try await CompositionBuilder.build(p, compositor: compositor, renderSize: renderSize, fps: fps)
             try await CompositionBuilder.addAudio(try soundtrack(), to: built.composition, limit: p.timeline.duration)
             let avPreset = preset == .h264 ? AVAssetExportPresetHighestQuality
                 : preset == .hevc ? AVAssetExportPresetHEVCHighestQuality : AVAssetExportPresetAppleProRes422LPCM
