@@ -1,12 +1,30 @@
 # Booth
 
-A macOS app for recording voice-overs onto silent videos from timed scripts. Booth shows a teleprompter in time with the video, records full passes, single lines, or just a few words, then cleans up the audio and muxes it back onto the video.
+A macOS app for voicing videos. A project is any video plus the lines you read over it, each with a start and a finish. Booth shows a teleprompter in time with the video, records full passes, single lines, or just a few words, then cleans up the audio and muxes it back onto the video.
 
-It also runs as an MCP server, so Claude (or another MCP client) can check whether each line fits its slot and tighten the ones that run long while you read.
+Booth is the first of three modes that share one project timeline: **Booth** (voice), **Stage** (record the screen, coming next) and **Cutting Room** (edit, coming next). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-## Scripts
+It also runs as an MCP server, so Claude (or another MCP client) can make projects, edit lines, check whether each line fits its slot and tighten the ones that run long while you read.
 
-A script is a Markdown file with a link to the video and a table of timed lines:
+## Making a project
+
+**New Project… (⌘N)**: pick any video, then choose where the lines come from:
+
+- **Start empty**: play the video and add lines as you go.
+- **Paste text**: each paragraph (or sentence) becomes a line, spread over the video by length.
+- **Import a file**: `.srt` and `.vtt` subtitles and Booth `.md` scripts keep their times; `.txt` is spread like pasted text.
+- **Draft from the video's speech**: whisper transcribes the video's own audio and starts a new line at each pause, which is handy for re-voicing a narrated video.
+
+Then shape the lines in the editor under the list:
+
+- **Add** (⇧⌘N), **Split** (⇧⌘K), **Merge** (⇧⌘J) and **Delete** lines.
+- Set the selected line's **Start** and **Finish** from the playhead (⌘[ and ⌘]), or type the times and nudge them by a tenth of a second in the inspector.
+
+Lines stay in time order and never overlap. ⌘Z undoes line and take edits. **Export lines…** writes `.md`, `.srt`, `.vtt` or `.txt`. Exporting an `.md` links it to the project, and from then on **Save to .md** keeps the two in sync.
+
+## Booth scripts (.md)
+
+A folder of scripts (by default `~/exp/video-artifacts/scripts` when it exists, else `~/Music/Booth/Scripts`; set `BOOTH_SCRIPTS_DIR` or use the folder button) shows in the sidebar under the projects. Click one to make a project from it, or use **Import Script… (⌘O)**. A script is a Markdown file with a link to the video and a table of timed lines:
 
 ```markdown
 - **Record over:** [`ep1.mp4`](../videos/ep1.mp4), the silent cut.
@@ -18,11 +36,11 @@ A script is a Markdown file with a link to the video and a table of timed lines:
 | 2 | 0:05.0 | 0:11.8 | Know  | Four controls you already answer for. |
 ```
 
-Columns are found by header, so order and extra columns don't matter; `#` and `Read` are required. Scripts are read from `~/exp/video-artifacts` by default; set `BOOTH_SCRIPTS_DIR` or use the folder button in the sidebar to change that.
+Columns are found by header, so order and extra columns don't matter; `#` and `Read` are required.
 
 ## How it works
 
-- **Projects** live in `~/Music/Booth/Projects/<script>/project.json`: edited lines, recorded passes, word timings, measured pace. The script `.md` is only rewritten when you ask (`save_script`).
+- **Projects** live in `~/Music/Booth/Projects/<id>/project.json`: the timeline (video, takes, lines), word timings, measured pace. A linked `.md` is only rewritten when you ask (`save_script`).
 - **Punch-ins are non-destructive.** Each recording is a pass (full, line, or words) covering a range of video time. Passes are laid down in order with 15 ms crossfades; toggle or delete them in the Takes list.
 - **Word redubs** align the script to whisper's word timings and cut halfway into the silences either side, so a fix of two or three words drops in cleanly.
 - **Sync** starts the player at a host time 0.3 s ahead and places each take from the host time of its first sample.
@@ -47,7 +65,17 @@ scripts/install-models.sh       # whisper-cli, the base.en model, deep-filter
 claude mcp add booth -s user -- ~/Applications/Booth.app/Contents/MacOS/Booth mcp
 ```
 
-Tools: `list_scripts`, `open_script`, `get_project`, `check_fit`, `edit_line`, `transcribe`, `save_script`, `analyze`, `presets`, `process_and_export`. The app polls the project every second, so `edit_line` shows up in the teleprompter as soon as it's made.
+Tools:
+
+- **Projects:** `list_projects`, `create_project` (any video, with lines from `lines`, an `import` file, plain `text`, or `draft_from_audio`), `get_project`, `list_scripts`, `open_script`.
+- **Lines:** `edit_line`, `add_line`, `delete_line`, `split_line`, `merge_line`, `set_line_times`, `check_fit`, `save_script`, `export_script`.
+- **Audio:** `transcribe`, `analyze`, `presets`, `process_and_export`.
+
+The app polls the project every second, so line edits show up in the teleprompter as soon as they're made.
+
+## Checking changes
+
+`Booth selftest <project> <out-dir>` checks the shared core end to end (take mix, params, project round trip, undo, a compositor export). Set `BOOTH_PROJECTS_DIR` to run it, or `Booth mcp`, against a copy of your projects.
 
 ## License
 

@@ -1,0 +1,188 @@
+# Booth architecture
+
+Booth is one app with three modes that share one project model:
+
+- **Booth** voices a video: a teleprompter over timed lines, full passes and punch-ins, fit checks, voice cleanup, export.
+- **Stage** records the screen, camera and mic, and polishes the result (not built yet).
+- **Cutting Room** edits on a multi-track timeline (not built yet).
+
+A project can be opened in any mode: Stage creates it, Cutting Room edits it, Booth voices it. Same project, same timeline.
+
+```
+Sources/Booth/
+  Core/          shared model and services: every mode builds on these
+  Views/         app shell (window, sidebar, mode switcher) and Booth mode's UI
+  Model/         Booth's project store, lines, scripts, takes
+  Audio/         CoreAudio recorder, DSP, voice chain, loudness, whisper
+  Video/         Booth's passthrough export and audio sync
+  MCP/           `Booth mcp`: tools over the same projects
+  Stage/         Stage mode
+  CuttingRoom/   Cutting Room mode
+```
+
+## Layers
+
+### 1. Project and timeline (`Core/Timeline.swift`, `Model/Project.swift`)
+
+A **Project** is a folder under `~/Music/Booth/Projects/<id>/` (or `$BOOTH_PROJECTS_DIR`) with a `project.json`. Its
+content is a **Timeline**:
+
+- `sources: [MediaSource]`: the files it plays from.
+- `tracks: [Track]`, bottom to top. A track has a `kind` (`video`, `audio`, `text`, `overlay`, `effect`), a `role` saying
+  what it's for (`picture`, `voice`, `script`, `captions`, …), its `clips`, and optional track-wide `effects`.
+- `duration`.
+
+A **Clip** places part of a source on the timeline: `source`, `sourceIn`, `start`, `end` (stored as edges, not a
+duration, so they never drift), `speed`, `enabled`, plus `text` for text clips, `params` for effect segments (zoom
+scale, layout, …), and `effects`.
+
+Rules every renderer follows:
+
+- On a video track, later tracks draw over earlier ones.
+- On an audio track, a later clip covers an earlier one where they overlap, with 15 ms crossfades at its edges.
+- Times are timeline seconds unless a name says otherwise (`sourceIn`, `sourceTime(_:)`).
+
+Booth reads and writes the timeline through a flat view on `Project`:
+
+| Booth's view | Timeline |
+|---|---|
+| `videoPath`, `videoDuration` | the `picture` track's one clip and its source; `timeline.duration` |
+| `passes` (takes) | the `voice` track; each take is a clip with `role` full/line/words, and its WAV is a relative source `passes/<file>` |
+| `lines` | the `script` track; each line is a text clip carrying its number, text, the .md's text (`original`) and on-screen note |
+
+`project.json` also keeps `videoPath`, `videoDuration`, `passes` and `lines` as plain keys. They're written on every
+save and ignored on read when a `timeline` is present, so a Booth from before the timeline can still open a project.
+Projects saved before the timeline existed are migrated on load.
+
+Mode-specific settings that aren't timeline content (Stage's look, Cutting Room's view) go in
+`project.documents[modeID]` as JSON: `project.document("stage", as: StageLook.self)` and `setDocument`.
+
+### 2. Media and capture (`Core/MediaSource.swift`, `Core/Capture.swift`)
+
+`MediaSource.probe(url, id:)` reads a file's kind, duration, tracks and picture size. Files the project owns are stored
+as paths relative to the project folder.
+
+A **CaptureSource** records one stream to a file. The contract is:
+
+1. `start(writingTo:)` may return before data arrives.
+2. `firstSampleHostTime` becomes the host-clock time (mach units) of the first sample or frame.
+3. `stop()` finishes the file.
+
+Streams line up by those host times. `CaptureClock.timelinePosition` places a capture on a timeline that started
+playing at a known host time; that's how a Booth take recorded over the video lands exactly. `CaptureClock.offset`
+aligns two captures made together, such as camera against screen.
+
+`MicrophoneCapture` wraps Booth's CoreAudio `Recorder`. `ScreenCapture`, `CameraCapture` and `SystemAudioCapture` are
+stubs with the same contract, for Stage to fill in.
+
+### 3. Effects and parameters (`Core/Effects.swift`, `Core/Param.swift`)
+
+- **AudioEffect**: buffer in, buffer out, offline, so it can look ahead (loudness measures the whole take first).
+  `VoiceChainEffect(settings:)` is Booth's whole cleanup chain. `GainEffect` and `AudioEffectChain` are also provided.
+- **VideoEffect**: CIImage in, CIImage out, stateless. It gets an `EffectContext`: timeline time, time since its
+  clip started, render size, and its parameters.
+- **EffectInstance** is how an effect is stored on a clip or track: `kind`, `enabled`, numeric `params` as
+  `Param<Double>`, and other `values` as JSON. `VideoEffects.register(_:)` adds a kind. Unknown kinds are skipped, so
+  newer projects still open in older builds.
+- **Param<T>** is a constant or keyframes. Each keyframe's `Easing` shapes the move into it: linear, ease in/out/in-out,
+  hold, cubic Bézier, or spring. `Double`, `Vec2` and `Rect` can be keyframed; add a type by conforming to
+  `Interpolatable`.
+
+### 4. Rendering, preview and export (`Core/Compositor.swift`, `Core/ExportService.swift`)
+
+A **Compositor** says what the project looks and sounds like:
+
+- `renderAudio(project, rate)` returns the mix for the whole timeline.
+- `renderFrame(FrameRequest)` returns the picture at time t, given each visible video clip's frame (bottom to top).
+- `passthroughVideo` is true when the picture is a source shown untouched.
+
+| Compositor | Picture | Audio |
+|---|---|---|
+| `VoiceOverCompositor` (Booth) | passthrough | the voice track's takes, mixed exactly as Booth always has |
+| `StandardCompositor` | every visible video track, fitted, with clip and track effects | every unmuted audio track, summed |
+
+`CompositionBuilder.build` turns a timeline into an `AVMutableComposition`, with one composition track per video track
+and each clip placed at its time, speed applied. If the compositor isn't passthrough, it also attaches an
+`AVVideoComposition` whose custom compositor (`TimelineVideoCompositing`) calls `renderFrame` for every frame. Preview
+(`AVPlayerItem`) and export both play through that, so they render identically.
+
+**ExportService** offers these presets:
+
+- `passthrough`: the original picture copied, plus a new soundtrack (Booth's default).
+- `h264`, `hevc`, `prores`: re-encoded through the compositor.
+- `audioM4A`, `audioWAV`.
+
+It takes a finished soundtrack, or renders one with the compositor.
+
+### 5. Shared services (`Core/Services.swift`)
+
+- **TranscriptionService**: speech to words (whisper.cpp with tightened word edges), words to lines (a break at each
+  pause or sentence end), and words to a captions track.
+- **UndoStack<State>**: snapshot undo and redo. The app keeps one over the open project's timeline:
+  `AppState.updateTimeline(name) { … }` makes any edit one undoable step. ⌘Z and ⇧⌘Z step through it; text fields keep
+  their own undo while focused.
+- **MediaLibrary**: `~/Movies/Booth/{Recordings,Exports}`.
+
+### 6. Modes (`Core/Mode.swift`)
+
+```swift
+@MainActor protocol BoothMode {
+    var id: String { get }
+    var title: String { get }
+    var systemImage: String { get }
+    func makeView(_ state: AppState) -> AnyView          // the mode's main view
+    func inspector(_ state: AppState) -> AnyView?        // optional extra panel
+    var commands: [ModeCommand] { get }                  // shown in the Mode menu while active
+    func prepare(_ project: inout Project)               // give a project this mode's tracks
+}
+```
+
+Modes get the shared `AppState`, which holds:
+
+- the project list and the open `project` (with its `timeline`)
+- playback (`player`, `time`)
+- `updateTimeline` and `undo`
+- `newProject(video:title:lines:)`, which hands a finished video to Booth for voicing
+
+`Modes.all` lists the modes in switcher order. ⌘1, ⌘2 and ⌘3 switch between them.
+
+## How to add…
+
+**A mode.**
+1. Make a folder (e.g. `Sources/Booth/Stage/`).
+2. Implement `BoothMode`.
+3. Add it to `Modes.all`.
+4. In `prepare`, create the tracks the mode needs with `project.timeline.withTrack(role:kind:name:)`.
+5. Keep the mode's own settings in `project.documents[id]`.
+
+**A video effect.**
+1. Write a `struct` that conforms to `VideoEffect`, with a unique `kind`.
+2. Read its settings with `ctx.number("key", default)`, which is keyframable for free.
+3. Call `VideoEffects.register(_:)` at launch.
+4. Put an `EffectInstance(kind:)` on a clip or track. `StandardCompositor` (or your own compositor) applies it.
+
+**An audio effect.** Conform to `AudioEffect`, then chain it with `AudioEffectChain`.
+
+**A capture source.**
+1. Conform to `CaptureSource`.
+2. Set `firstSampleHostTime` from the first sample's host time (CoreAudio `mHostTime`, or
+   `CMSampleBuffer` presentation time converted to the host clock).
+3. Write to the URL you're given.
+
+The recording then lines up with everything else through `CaptureClock`.
+
+**A compositor.** Conform to `Compositor`. For a rendered picture, set `passthroughVideo` to false and draw in
+`renderFrame`. Preview and export pick it up through `CompositionBuilder` and `ExportService`.
+
+## Checking changes
+
+Run `scripts/build.sh release`, then:
+
+- **`Booth selftest <project> <out-dir>`** checks:
+  - the voice track mix matches `composite.wav` sample for sample
+  - params and easings
+  - the `project.json` round trip
+  - undo and redo over real line edits
+  - an HEVC export through the custom compositor with a keyframed effect, checked by measuring frame brightness
+  - WAV and M4A exports
+- **`BOOTH_PROJECTS_DIR=<copy> Booth mcp`** runs the MCP tools against a copy of your projects.
