@@ -164,7 +164,7 @@ enum CompositionBuilder {
 
     /// The picture: one composition track per visible timeline video track, each clip at its place (speed applied).
     /// When the compositor isn't a passthrough, a video composition renders every frame through it.
-    static func build(_ p: Project, compositor: any Compositor, renderSize: CGSize? = nil) async throws -> Built {
+    static func build(_ p: Project, compositor: any Compositor, renderSize: CGSize? = nil, fps forcedFPS: Double? = nil) async throws -> Built {
         let comp = AVMutableComposition()
         var map: [CMPersistentTrackID: String] = [:]
         var natural: CGSize?
@@ -191,6 +191,7 @@ enum CompositionBuilder {
             }
         }
         let size = renderSize ?? natural ?? CGSize(width: 1920, height: 1080)
+        if let forcedFPS, forcedFPS > 0 { fps = forcedFPS }
         var vc: AVMutableVideoComposition?
         if !compositor.passthroughVideo {
             let v = AVMutableVideoComposition()

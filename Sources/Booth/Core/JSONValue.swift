@@ -35,6 +35,8 @@ enum JSONValue: Codable, Hashable {
     var double: Double? { if case let .number(n) = self { return n }; return nil }
     var string: String? { if case let .string(s) = self { return s }; return nil }
     var bool: Bool? { if case let .bool(b) = self { return b }; return nil }
+    var array: [JSONValue]? { if case let .array(a) = self { return a }; return nil }
+    var object: [String: JSONValue]? { if case let .object(o) = self { return o }; return nil }
 
     /// Round-trip any Codable value through JSON.
     init<T: Encodable>(encoding value: T) throws {
