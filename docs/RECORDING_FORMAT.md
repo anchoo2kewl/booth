@@ -72,4 +72,4 @@ Arrays of rows, each sorted by time `t`:
 
 - **Placement on a timeline.** A stream that starts before the screen (negative `start`) is placed at timeline 0 with its lead-in skipped, and every stream ends with the recording. AVFoundation compositions can't hold media at negative times.
 - **Cursors without a PNG.** A cursor with a `system` name may have `file: ""`; the compositor draws its own version. Readers must not assume every cursor has a PNG.
-- **Recording time vs. timeline time.** Stage puts recording time 0 at timeline 0, so zoom and layout segments are stored in timeline time. Once Cutting Room cuts or speeds up a recording, those segments must be kept in recording (source) time and mapped through each clip.
+- **Recording time vs. timeline time.** Zoom and layout segments are stored in recording time (their tracks have `clock: "source"`) and mapped onto the timeline through the picture's clips (`TimeMap`), so cutting or speeding a recording in Cutting Room keeps them, the cursor and the clicks on the frames they belong to. A recording's streams are placed on the timeline as clips sharing one `link`, so edits keep them together.

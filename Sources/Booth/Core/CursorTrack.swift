@@ -7,7 +7,7 @@ import Foundation
 
 struct CursorSettings: Codable, Hashable {
     enum Smoothing: String, Codable, CaseIterable { case none, rapid, medium, smooth }
-    enum ClickEffect: String, Codable, CaseIterable { case none, ring }
+    enum ClickEffect: String, Codable, CaseIterable { case none, ring, ripple }
 
     var hidden = false
     /// Glyph height relative to a standard 24-point pointer at the recording's scale.
@@ -23,6 +23,8 @@ struct CursorSettings: Codable, Hashable {
     /// Scale while the button is down.
     var pressScale = 0.9
     var clickEffect = ClickEffect.ring
+    /// A soft click on the soundtrack at each press. nil = off.
+    var clickSound: Bool?
     /// Trail on fast moves, 0…1.
     var motionBlur = 0.6
     /// Draw our own high-resolution version of system cursors (otherwise the recorded image).

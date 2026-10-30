@@ -337,15 +337,21 @@ final class AppState: ObservableObject {
     // MARK: - Timeline edits & undo
 
     /// Edit the open project's timeline as one undoable step (what modes use to change tracks and clips).
-    func updateTimeline(_ name: String, _ edit: (inout Timeline) -> Void) {
+    /// With `coalescing`, repeats of the same edit within a second (a slider being dragged) make one undo step.
+    func updateTimeline(_ name: String, coalescing: Bool = false, _ edit: (inout Timeline) -> Void) {
         guard var p = project, recording == nil else { return }
         let before = p.timeline
         edit(&p.timeline)
         guard p.timeline != before else { return }
-        undo.push(before, name)
+        let now = Date()
+        if !(coalescing && lastCoalesced?.name == name && now.timeIntervalSince(lastCoalesced!.at) < 1 && undo.undoName == name) {
+            undo.push(before, name)
+        }
+        lastCoalesced = coalescing ? (name, now) : nil
         project = p
-        persist()
+        persist(debounce: coalescing)
     }
+    private var lastCoalesced: (name: String, at: Date)?
 
     func undoEdit() { step(undo: true) }
     func redoEdit() { step(undo: false) }

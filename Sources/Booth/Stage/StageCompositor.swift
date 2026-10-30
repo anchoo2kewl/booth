@@ -43,6 +43,28 @@ enum StageProject {
             p.timeline.withTrack(role: LayoutSegment.trackRole, kind: .effect, name: "Layout") { $0.clips = [] }
             changed = true
         }
+        if migrate(&p) { changed = true }
+        return changed
+    }
+
+    /// Bring a project made by an earlier build up to date (a no-op when it already is):
+    /// - Zoom and layout segments are in recording time (`Track.sourceClock`). Earlier builds stored them in
+    ///   timeline time, which was the same thing because a recording couldn't be cut yet, so only the flag changes.
+    /// - A recording's screen, camera, mic and system audio clips are linked, so edits keep them together.
+    @discardableResult
+    static func migrate(_ p: inout Project) -> Bool {
+        var changed = false
+        for i in p.timeline.tracks.indices where [ZoomSegment.trackRole, LayoutSegment.trackRole].contains(p.timeline.tracks[i].role ?? "") {
+            if p.timeline.tracks[i].clock != Track.sourceClock { p.timeline.tracks[i].clock = Track.sourceClock; changed = true }
+        }
+        for i in p.timeline.tracks.indices {
+            for j in p.timeline.tracks[i].clips.indices where p.timeline.tracks[i].clips[j].link == nil {
+                if let rec = p.timeline.tracks[i].clips[j].params?["recording"]?.string {
+                    p.timeline.tracks[i].clips[j].link = rec
+                    changed = true
+                }
+            }
+        }
         return changed
     }
 
@@ -76,7 +98,10 @@ enum StageProject {
                                                        includeTyping: look.zoom.includeTyping) : [])
             .filter { a in !manual.contains { $0.start < a.end && a.start < $0.end } }
         let all = (manual + auto).sorted { $0.start < $1.start }
-        p.timeline.withTrack(role: ZoomSegment.trackRole, kind: .effect, name: "Zoom") { $0.clips = all.map(\.clip) }
+        p.timeline.withTrack(role: ZoomSegment.trackRole, kind: .effect, name: "Zoom") {
+            $0.clips = all.map(\.clip)
+            $0.clock = Track.sourceClock
+        }
     }
 }
 
@@ -117,6 +142,19 @@ struct StageCompositor: Compositor {
         return img
     }
 
+    /// Annotations, with the cursor's place on the output so spotlight, magnifier and keystrokes can follow it.
+    func renderOverlays(_ image: CIImage, project: Project, time: TimelineTime, size: CGSize) -> CIImage {
+        let needsCursor = project.timeline.tracks(.overlay).contains { $0.clips.contains { c in c.contains(time) && (Annotation(clip: c)?.kind.needsRecording ?? false) } }
+        var ctx: CursorContext?
+        if needsCursor, let t = TimeMap(project.timeline).source(at: time) {
+            var p = renderer.cursorPoint(t: t)
+            let s = renderer.scene.output
+            if let q = p, abs(s.width - size.width) > 0.5 { p = CGPoint(x: q.x * size.width / s.width, y: q.y * size.height / s.height) }
+            ctx = CursorContext(position: p, sourceTime: t, recentKeys: Overlays.recentKeys(renderer.scene.doc.events, at: t))
+        }
+        return Overlays.render(over: image, project: project, time: time, size: size, cursor: ctx)
+    }
+
     func renderAudio(_ project: Project, rate: Double) throws -> AudioBuffer {
         let n = Int(project.timeline.duration * rate)
         var out = [Float](repeating: 0, count: n)
@@ -133,8 +171,32 @@ struct StageCompositor: Compositor {
             let g = Float(DSP.dbToGain(look.audio.systemGainDb))
             for i in 0..<min(n, s.count) { out[i] += s[i] * g }
         }
+        if look.cursor.clickSound == true { ClickSound.add(to: &out, rate: rate, clicks: renderer.scene.doc.events.clicks, map: TimeMap(project.timeline)) }
         let peak = DSP.peak(out)
         if peak > 0.98 { DSP.applyGain(&out, db: DSP.gainToDb(0.98) - DSP.gainToDb(peak)) }
         return AudioBuffer(samples: out, sampleRate: rate)
+    }
+}
+
+/// A short, soft mouse click, laid on the soundtrack at each press (through the time map, so cut clicks are gone).
+enum ClickSound {
+    static func add(to out: inout [Float], rate: Double, clicks: [EventLog.Click], map: TimeMap, gainDb: Double = -16) {
+        let n = Int(rate * 0.025)
+        var tick = [Float](repeating: 0, count: n)
+        var seed: UInt32 = 12345
+        for i in 0..<n {
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            let noise = Float(Int32(bitPattern: seed)) / Float(Int32.max)
+            let t = Double(i) / rate
+            let env = Float(exp(-t * 320))
+            tick[i] = env * (0.55 * noise + 0.45 * Float(sin(2 * .pi * 2300 * t)))
+        }
+        let g = Float(DSP.dbToGain(gainDb))
+        for c in clicks where c.phase == "down" {
+            for at in map.timeline(c.t) {
+                let a = Int(at * rate)
+                for i in 0..<n where a + i >= 0 && a + i < out.count { out[a + i] += tick[i] * g }
+            }
+        }
     }
 }

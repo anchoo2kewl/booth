@@ -13,6 +13,10 @@ struct Timeline: Codable, Hashable {
     var tracks: [Track] = []
     /// The timeline's length. Booth sets it to the video's duration.
     var duration: TimelineTime = 0
+    /// Named points on the timeline (in timeline time).
+    var markers: [Marker]?
+    /// Cutting Room's magnetic main track: the picture track stays packed from 0 with no gaps after every edit.
+    var magnetic: Bool?
 
     func source(_ id: String?) -> MediaSource? { id.flatMap { id in sources.first { $0.id == id } } }
     func track(role: String) -> Track? { tracks.first { $0.role == role } }
@@ -67,8 +71,25 @@ struct Track: Codable, Hashable, Identifiable {
     var hidden: Bool?
     /// Effects applied to everything on the track, in order.
     var effects: [EffectInstance]?
+    /// Edits leave a locked track alone.
+    var locked: Bool?
+    /// The clock the track's clip times are on. nil = timeline time. `Track.sourceClock` = seconds of the recording
+    /// the picture plays (Stage's zoom and layout segments): such clips are tied to the content, so cutting or
+    /// speeding the picture moves them with it, and they're shown on the timeline through `TimeMap`.
+    var clock: String?
+
+    static let sourceClock = "source"
 
     var isMuted: Bool { muted ?? false }
+    var isLocked: Bool { locked ?? false }
+    var onSourceClock: Bool { clock == Self.sourceClock }
+}
+
+/// A named point on the timeline.
+struct Marker: Codable, Hashable, Identifiable {
+    var id: String
+    var t: TimelineTime
+    var label: String = ""
 }
 
 /// A piece of a source placed on the timeline, or (for text/effect tracks) a timed span with its own content.
@@ -93,6 +114,9 @@ struct Clip: Codable, Hashable, Identifiable {
     /// Effect-segment settings (zoom scale, layout, …) and anything else a mode keeps per clip.
     var params: [String: JSONValue]?
     var effects: [EffectInstance]?
+    /// Clips with the same link move, split, cut and change speed together (a recording's screen, camera, mic and
+    /// system audio). nil = not linked.
+    var link: String?
 
     var duration: Double { end - start }
     var sourceOut: Double { sourceIn + duration * speed }

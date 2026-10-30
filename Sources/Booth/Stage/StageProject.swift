@@ -47,7 +47,7 @@ extension Project {
             let start = at + max(0, offset)
             let clip = Clip(id: srcID, source: srcID, sourceIn: skip, start: start, end: min(at + m.duration, start + max(0.01, dur - skip)), label: m.id, role: stream.rawValue,
                             created: m.created,
-                            params: ["recording": .string(recID), "stream": .string(stream.rawValue)])
+                            params: ["recording": .string(recID), "stream": .string(stream.rawValue)], link: recID)
             timeline.withTrack(role: role, kind: trackKind, name: name) { t in
                 t.clips.removeAll { $0.id == clip.id }
                 t.clips.append(clip)
@@ -61,6 +61,7 @@ extension Project {
             if let i = timeline.tracks.firstIndex(where: { $0.role == TrackRole.picture }), !timeline.tracks[i].clips.isEmpty {
                 timeline.tracks[i].clips[0].params = ["recording": .string(recID), "stream": .string("screen")]
                 timeline.tracks[i].clips[0].label = m.id
+                timeline.tracks[i].clips[0].link = recID
             }
         } else {
             place(.screen, kind: .video, track: StageTrack.screen, trackKind: .video, name: "Screen")

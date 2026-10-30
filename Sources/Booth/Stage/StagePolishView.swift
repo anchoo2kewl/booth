@@ -129,6 +129,13 @@ final class StagePolishModel: ObservableObject {
     var project: Project? { state.project?.id == projectID ? state.project : nil }
     var duration: Double { project?.timeline.duration ?? 0 }
     var zooms: [ZoomSegment] { project.map(StageProject.zooms) ?? [] }
+    /// Zoom and layout segments are in recording time; this maps them onto the (possibly cut) timeline.
+    var timeMap: TimeMap { project.map { TimeMap($0.timeline) } ?? TimeMap(track: nil) }
+    /// Where a segment in recording time shows on the timeline (its first piece, if it survived the edit).
+    func timelineRange(_ a: Double, _ b: Double) -> ClosedRange<Double>? { timeMap.ranges(source: a, b).first }
+    /// The recording time at the playhead.
+    var sourceTime: Double { timeMap.nearestSource(at: time) }
+    var recordingDuration: Double { project.flatMap { StageProject.recordingSource($0)?.duration } ?? duration }
     var layouts: [LayoutSegment] { project.map(StageProject.layouts) ?? [] }
 
     /// Preview renders at a smaller size than export (everything in the look scales with the output, so it
@@ -146,17 +153,10 @@ final class StagePolishModel: ObservableObject {
         do {
             let comp = try StageCompositor.make(p, look: look, output: previewSize(look, p), blurTaps: 5)
             let b = try await CompositionBuilder.build(p, compositor: comp, renderSize: comp.outputSize, fps: min(look.fps, 60))
-            // Preview sound: the mic and system audio as recorded (cleanup happens on export).
-            for role in [StageTrack.mic, StageTrack.system] {
-                guard let tr = p.timeline.track(role: role), let c = tr.clips.first, let src = p.timeline.source(c.source) else { continue }
-                let a = AVURLAsset(url: src.url(in: p.dir))
-                if let at = try await a.loadTracks(withMediaType: .audio).first,
-                   let ct = b.composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
-                    try ct.insertTimeRange(CMTimeRange(start: CompositionBuilder.cm(c.sourceIn), duration: CompositionBuilder.cm(c.duration)),
-                                           of: at, at: CompositionBuilder.cm(c.start))
-                }
-            }
+            // Preview sound: the mic and system audio as recorded (cleanup happens on export), every clip in place.
+            try await CompositionBuilder.addTimelineAudio(p, to: b.composition, roles: [StageTrack.mic, StageTrack.system])
             let it = AVPlayerItem(asset: b.composition)
+            it.audioTimePitchAlgorithm = .spectral
             it.videoComposition = b.videoComposition
             built = b
             item = it
@@ -178,8 +178,7 @@ final class StagePolishModel: ObservableObject {
             guard let comp = try? StageCompositor.make(p, look: self.look, output: self.previewSize(self.look, p), blurTaps: 5) else { return }
             if comp.outputSize != old.renderSize { await self.buildItem(); return }
             let v = old.mutableCopy() as! AVMutableVideoComposition
-            v.instructions = [TimelineInstruction(range: CMTimeRange(start: .zero, duration: CMTimeMaximum(CompositionBuilder.cm(p.timeline.duration), b.composition.duration)),
-                                                  trackIDs: Array(b.trackMap.keys), project: p, trackMap: b.trackMap, compositor: comp)]
+            v.instructions = [b.instruction(p, compositor: comp)]
             item.videoComposition = v
             if !self.playing {
                 await self.player.seek(to: CompositionBuilder.cm(self.time), toleranceBefore: .zero, toleranceAfter: .zero)
@@ -217,7 +216,7 @@ final class StagePolishModel: ObservableObject {
             var z = (tl.track(role: ZoomSegment.trackRole)?.clips ?? []).map(ZoomSegment.init(clip:))
             edit(&z)
             z.sort { $0.start < $1.start }
-            tl.withTrack(role: ZoomSegment.trackRole, kind: .effect, name: "Zoom") { $0.clips = z.map(\.clip) }
+            tl.withTrack(role: ZoomSegment.trackRole, kind: .effect, name: "Zoom") { $0.clips = z.map(\.clip); $0.clock = Track.sourceClock }
         }
         refresh()
     }
@@ -227,7 +226,7 @@ final class StagePolishModel: ObservableObject {
             var l = (tl.track(role: LayoutSegment.trackRole)?.clips ?? []).map(LayoutSegment.init(clip:))
             edit(&l)
             l.sort { $0.start < $1.start }
-            tl.withTrack(role: LayoutSegment.trackRole, kind: .effect, name: "Layout") { $0.clips = l.map(\.clip) }
+            tl.withTrack(role: LayoutSegment.trackRole, kind: .effect, name: "Layout") { $0.clips = l.map(\.clip); $0.clock = Track.sourceClock }
         }
         refresh()
     }
@@ -244,18 +243,18 @@ final class StagePolishModel: ObservableObject {
     }
 
     func addZoomAtPlayhead() {
-        let t = time
+        let t = sourceTime, dur = recordingDuration
         editZooms("Add zoom") { z in
-            let s = max(0, t - 0.3), e = min(duration, t + 3)
+            let s = max(0, t - 0.3), e = min(dur, t + 3)
             z.removeAll { $0.start < e && s < $0.end && $0.start >= s }
             z.append(ZoomSegment(id: "manual-\(UUID().uuidString.prefix(8))", start: s, end: e, level: look.zoom.level))
         }
     }
 
     func addLayoutAtPlayhead(_ layout: LayoutSegment.Layout) {
-        let t = time
+        let t = sourceTime, dur = recordingDuration
         editLayouts("Add layout") { l in
-            l.append(LayoutSegment(start: t, end: min(duration, t + 4), layout: layout))
+            l.append(LayoutSegment(start: t, end: min(dur, t + 4), layout: layout))
         }
     }
 
@@ -389,26 +388,28 @@ struct StageSegmentStrip: View {
             ZStack(alignment: .topLeading) {
                 RoundedRectangle(cornerRadius: 6).fill(.quaternary.opacity(0.5))
                 // Zooms
-                ForEach(model.zooms) { z in
+                ForEach(model.zooms.filter { model.timelineRange($0.start, $0.end) != nil }) { z in
                     let sel = model.selectedZoom == z.id
+                    let r = model.timelineRange(z.start, z.end)!
                     RoundedRectangle(cornerRadius: 5)
                         .fill(z.enabled ? Color.accentColor.opacity(sel ? 0.9 : 0.55) : Color.gray.opacity(0.35))
                         .overlay(alignment: .leading) {
                             Text(String(format: "%.1f×", z.level)).font(.caption2.weight(.semibold)).foregroundStyle(.white)
                                 .padding(.leading, 5).lineLimit(1)
                         }
-                        .frame(width: max(4, x(z.end) - x(z.start)), height: 24)
-                        .offset(x: x(z.start), y: 6)
-                        .onTapGesture { model.selectedZoom = z.id; model.seek(z.start) }
+                        .frame(width: max(4, x(r.upperBound) - x(r.lowerBound)), height: 24)
+                        .offset(x: x(r.lowerBound), y: 6)
+                        .onTapGesture { model.selectedZoom = z.id; model.seek(r.lowerBound) }
                 }
                 // Layouts
-                ForEach(model.layouts) { l in
+                ForEach(model.layouts.filter { model.timelineRange($0.start, $0.end) != nil }) { l in
+                    let r = model.timelineRange(l.start, l.end)!
                     RoundedRectangle(cornerRadius: 5).fill(Color.orange.opacity(0.55))
                         .overlay(alignment: .leading) {
                             Text(l.layout.title).font(.caption2).foregroundStyle(.white).padding(.leading, 5).lineLimit(1)
                         }
-                        .frame(width: max(4, x(l.end) - x(l.start)), height: 20)
-                        .offset(x: x(l.start), y: 36)
+                        .frame(width: max(4, x(r.upperBound) - x(r.lowerBound)), height: 20)
+                        .offset(x: x(r.lowerBound), y: 36)
                 }
                 Rectangle().fill(Color.red).frame(width: 2, height: g.size.height).offset(x: x(model.time) - 1)
             }
