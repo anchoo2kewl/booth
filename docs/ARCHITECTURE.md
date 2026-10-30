@@ -72,8 +72,23 @@ Streams line up by those host times. `CaptureClock.timelinePosition` places a ca
 playing at a known host time; that's how a Booth take recorded over the video lands exactly. `CaptureClock.offset`
 aligns two captures made together, such as camera against screen.
 
-`MicrophoneCapture` wraps Booth's CoreAudio `Recorder`. `ScreenCapture`, `CameraCapture` and `SystemAudioCapture` are
-stubs with the same contract, for Stage to fill in.
+Sources (`Core/Capture.swift`, `Core/Capture/`):
+
+- `MicrophoneCapture` wraps Booth's CoreAudio `Recorder`.
+- `ScreenCapture`: ScreenCaptureKit, a display / window / area, **cursor left out**, HEVC in a fragmented movie.
+- `SystemAudioCapture`: ScreenCaptureKit audio (Booth's own sound excluded), AAC.
+- `CameraCapture`: AVCaptureSession; its session can run first for a preview.
+- `EventRecorder`: cursor position and image every display refresh, clicks / keys / scroll from a listen-only event
+  tap, frontmost window changes. Positions are mapped to pixels of the screen video by `CaptureGeometry`.
+- `PauseLedger`: pausing cuts the same span from every stream and from the events (streams drop samples inside a pause
+  and subtract earlier paused time; the mic is trimmed after the fact).
+- `CapturePermission` checks and requests the privacy grants; `CaptureExcluded` keeps a window out of every capture.
+
+Stage's `StageRecorder` runs them together and writes a `.boothrec` folder (`docs/RECORDING_FORMAT.md`). On the
+timeline a recording is a `.recording` source plus a source per stream; each clip made from it has
+`params.recording` (the folder's source id) and `params.stream`, so a compositor can find the cursor and click events
+for a screen clip. A project made from a recording has the screen as its `picture`; otherwise it goes on `stage.screen`.
+Camera, mic and system audio go on `stage.camera`, `stage.mic` and `stage.system`, placed by their offsets.
 
 ### 3. Effects and parameters (`Core/Effects.swift`, `Core/Param.swift`)
 

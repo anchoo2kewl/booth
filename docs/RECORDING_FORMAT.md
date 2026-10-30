@@ -34,15 +34,17 @@ Positions are in **pixels of `screen.mov`**, origin top-left, y down, as Double 
   "clock": { "hostTimeZero": 123456789000 },
   "duration": 42.6,
   "streams": {
-    "screen": { "file": "screen.mov", "hostTimeStart": 123456789000, "fps": 60 },
+    "screen": { "file": "screen.mov", "hostTimeStart": 123456789000, "fps": 60, "start": 0, "duration": 42.6 },
     "camera": { "file": "camera.mov", "hostTimeStart": 123456790000, "device": "FaceTime HD Camera" },
     "mic":    { "file": "mic.wav",    "hostTimeStart": 123456788000, "device": "SM57 / Scarlett 2i2" },
     "system": { "file": "system.m4a", "hostTimeStart": 123456789500 }
   },
-  "markers": [ { "t": 12.3, "label": "" } ],
+  "markers": [ { "t": 12.3, "label": "" } ],          // on the recording clock
   "pauses": [ { "wallStart": "…", "wallEnd": "…" } ]
 }
 ```
+
+Each stream may also carry `start` (= `hostTimeStart − hostTimeZero` in seconds, so readers don't need host times) and `duration` (seconds, after pauses are cut). Both were added in v1 by the capture layer; readers should prefer them when present.
 
 ## events.json
 
@@ -60,5 +62,8 @@ Arrays of rows, each sorted by time `t`:
 }
 ```
 
+- Cursor `hotspot` and `size` are in pixels of the PNG (drawn at 2× the cursor's point size). A cursor's id is its system name when recognised (`arrow`, `iBeam`, …), else `cursor`, `cursor-2`, ….
 - `system` names a standard macOS cursor when one is recognised (arrow, iBeam, pointingHand, openHand, closedHand, resizeLeftRight, resizeUpDown, crosshair, …) so the compositor can draw its own high-resolution version. Otherwise the PNG is used.
+- `moves` gets a row when the position or the cursor image changes, sampled every display refresh, plus one at each click.
+- Clicks, keys and scrolls need Input Monitoring. Without it, clicks and scrolls still come from a global event monitor and `keys` stays empty.
 - Keys in secure input fields are not recorded (`chars` empty, keyCode 0) when macOS reports secure input.
