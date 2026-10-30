@@ -103,6 +103,8 @@ final class CameraCapture: NSObject, CaptureSource, AVCaptureVideoDataOutputSamp
         if !keepSession { stopSession() }
         guard let writer, let input, let url else { return nil }
         input.markAsFinished()
+        // The last frame shows for one frame interval (the session's end would otherwise cut it to nothing).
+        lastPTS = CMTimeAdd(lastPTS, CMTime(value: 1, timescale: 30))
         writer.endSession(atSourceTime: lastPTS)
         await writer.finishWriting()
         guard writer.status == .completed else { throw ScreenCaptureError.writer(writer.error?.localizedDescription ?? "camera") }

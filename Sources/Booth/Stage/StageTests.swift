@@ -114,8 +114,65 @@ enum StageTests {
         check(p.timeline.track(role: TrackRole.picture)?.clips.first?.params?["recording"]?.string == "rec-20261030-101500",
               "picture clip points at its recording (for the events)")
 
+        // The screen writer, fed synthetic frames: 30 fps for 3 s, paused 1.0 → 1.5 s, stopped at 3.5 s on a still screen.
+        let sem = DispatchSemaphore(value: 0)
+        Task.detached {
+            defer { sem.signal() }
+            do {
+                let ledger = PauseLedger()
+                let cap = ScreenCapture.offline(rect: CGRect(x: 0, y: 0, width: 320, height: 180), scale: 2, fps: 30, pauses: ledger)
+                let movie = out.appendingPathComponent("writer-test.mov")
+                try cap.startWriter(movie)
+                let base = mach_absolute_time()
+                let host = { (s: Double) in base + CaptureClock.ticks(seconds: s) }
+                ledger.pause(at: host(1.0)); ledger.resume(at: host(1.5))
+                for k in 0..<90 {
+                    guard let pb = solidFrame(width: 640, height: 360, luma: UInt8(16 + k * 2)) else { continue }
+                    cap.ingestForTest(pb, host: host(Double(k) / 30))
+                }
+                let res = try await cap.finish(stopHost: host(3.5))
+                check(cap.framesWritten == 76, "writer: 75 frames kept outside the pause, plus the tail frame (\(cap.framesWritten))")
+                check(near(res.duration, 3.0, 0.002), "writer: duration 3.5 s minus the 0.5 s pause (\(String(format: "%.3f", res.duration)) s)")
+                let asset = AVURLAsset(url: movie)
+                let dur = try await asset.load(.duration).seconds
+                guard let track = try await asset.loadTracks(withMediaType: .video).first else { check(false, "writer: no video track"); return }
+                let size = try await track.load(.naturalSize)
+                let codec = try await track.load(.formatDescriptions).first.map { CMFormatDescriptionGetMediaSubType($0) }
+                check(near(dur, 3.0, 0.02) && size == CGSize(width: 640, height: 360), "writer: movie reads back 640×360, \(String(format: "%.3f", dur)) s")
+                check(codec == kCMVideoCodecType_HEVC, "writer: HEVC")
+                let reader = try AVAssetReader(asset: asset)
+                let o = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+                reader.add(o)
+                reader.startReading()
+                var times: [Double] = []
+                while let sb = o.copyNextSampleBuffer() { if CMSampleBufferGetNumSamples(sb) > 0 { times.append(CMSampleBufferGetPresentationTimeStamp(sb).seconds) } }
+                let t0 = times.first ?? 0
+                let rel = times.map { $0 - t0 }.sorted()
+                let gaps = zip(rel.dropFirst(), rel).map { $0 - $1 }
+                let maxGap = gaps.dropLast().max() ?? 0
+                check(rel.count == 76 && maxGap < 1.0 / 30 + 0.002, "writer: no hole where the pause was (largest gap \(String(format: "%.4f", maxGap)) s)")
+                check(near(rel.last ?? 0, 3.0 - 1.0 / 30, 0.002), "writer: tail frame one frame before the stop (\(String(format: "%.3f", rel.last ?? 0)) s)")
+            } catch {
+                check(false, "writer: \(error.localizedDescription)")
+            }
+        }
+        sem.wait()
+
         print(failed ? "FAILED" : "ALL PASS")
         exit(failed ? 1 : 0)
+    }
+
+    /// A flat grey 4:2:0 frame.
+    static func solidFrame(width: Int, height: Int, luma: UInt8) -> CVPixelBuffer? {
+        var pb: CVPixelBuffer?
+        CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                            [kCVPixelBufferIOSurfacePropertiesKey as String: [:]] as CFDictionary, &pb)
+        guard let pb else { return nil }
+        CVPixelBufferLockBaseAddress(pb, [])
+        if let y = CVPixelBufferGetBaseAddressOfPlane(pb, 0) { memset(y, Int32(luma), CVPixelBufferGetBytesPerRowOfPlane(pb, 0) * height) }
+        if let c = CVPixelBufferGetBaseAddressOfPlane(pb, 1) { memset(c, 128, CVPixelBufferGetBytesPerRowOfPlane(pb, 1) * height / 2) }
+        CVPixelBufferUnlockBaseAddress(pb, [])
+        return pb
     }
 
     // MARK: - Real recording

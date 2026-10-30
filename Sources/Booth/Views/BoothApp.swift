@@ -17,6 +17,7 @@ struct BoothApp: App {
             RootView()
                 .environmentObject(state)
                 .frame(minWidth: 1100, minHeight: 720)
+                .onAppear { StageController.shared.app = state }   // Stage's global hotkeys work from launch
         }
         .commands {
             CommandGroup(replacing: .newItem) {
@@ -67,6 +68,7 @@ struct BoothApp: App {
                 .environmentObject(state)
                 .frame(minWidth: 600, minHeight: 300)
                 .background(Color.black)
+                .background(CaptureExcluded())   // readable while recording; recordings never show it
         }
     }
 }

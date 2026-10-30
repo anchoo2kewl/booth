@@ -98,6 +98,14 @@ final class ScreenCapture: NSObject, CaptureSource, SCStreamOutput, SCStreamDele
         pixelSize = (DisplayInfo.even(rect.width * scale), DisplayInfo.even(rect.height * scale))
     }
 
+    /// A capture with no live stream, fed frames by hand (`ingest`), for checking the writer without permissions.
+    static func offline(rect: CGRect, scale: Double, fps: Int, pauses: PauseLedger) -> ScreenCapture {
+        ScreenCapture(target: .display(CGMainDisplayID()), fps: fps, pauses: pauses, filter: SCContentFilter(), rect: rect,
+                      scale: scale, displayID: CGMainDisplayID(), windowID: nil, app: nil, title: nil)
+    }
+
+    func ingestForTest(_ pb: CVPixelBuffer, host: UInt64) { queue.sync { ingest(pb, host: host, patience: 2000) } }
+
     /// Resolve the target against what's on screen now. Booth's own windows are left out unless `includeBooth`.
     static func make(_ target: CaptureTarget, fps: Int = 60, pauses: PauseLedger, includeBooth: Bool = false) async throws -> ScreenCapture {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
@@ -146,7 +154,8 @@ final class ScreenCapture: NSObject, CaptureSource, SCStreamOutput, SCStreamDele
         return c
     }
 
-    func start(writingTo url: URL) throws {
+    /// Open the movie file (`start(writingTo:)` does this, then starts the stream).
+    func startWriter(_ url: URL) throws {
         self.url = url
         try? FileManager.default.removeItem(at: url)
         let w = try AVAssetWriter(outputURL: url, fileType: .mov)
@@ -176,7 +185,10 @@ final class ScreenCapture: NSObject, CaptureSource, SCStreamOutput, SCStreamDele
         adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: i, sourcePixelBufferAttributes: nil)
         guard w.startWriting() else { throw ScreenCaptureError.writer(w.error?.localizedDescription ?? "unknown") }
         writer = w; input = i
+    }
 
+    func start(writingTo url: URL) throws {
+        try startWriter(url)
         let s = SCStream(filter: filter, configuration: configuration, delegate: self)
         try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         stream = s
@@ -190,12 +202,15 @@ final class ScreenCapture: NSObject, CaptureSource, SCStreamOutput, SCStreamDele
               let info = (CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first,
               let raw = info[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete,
               let pb = CMSampleBufferGetImageBuffer(sb) else { return }
-        let host = CMClockConvertHostTimeToSystemUnits(CMSampleBufferGetPresentationTimeStamp(sb))
-        if pauses.isPaused(host) { return }
-        append(pb, at: pauses.adjusted(host), host: host)
+        ingest(pb, host: CMClockConvertHostTimeToSystemUnits(CMSampleBufferGetPresentationTimeStamp(sb)))
     }
 
-    private func append(_ pb: CVPixelBuffer, at pts: CMTime, host: UInt64) {
+    /// One captured frame at a host time: dropped inside a pause, else written with the paused time taken out.
+    /// Call on the capture queue (the stream does); `ingestForTest` is the same path for synthetic frames.
+    /// `patience`: milliseconds to wait for the encoder before dropping the frame (the stream's queue holds a few).
+    func ingest(_ pb: CVPixelBuffer, host: UInt64, patience: Int = 8) {
+        if pauses.isPaused(host) { return }
+        let pts = pauses.adjusted(host)
         guard let writer, let input, let adaptor, writer.status == .writing else { return }
         lock.lock()
         let first = firstHost == 0
@@ -203,6 +218,8 @@ final class ScreenCapture: NSObject, CaptureSource, SCStreamOutput, SCStreamDele
         lock.unlock()
         if first { writer.startSession(atSourceTime: pts) }
         if lastPTS.isValid, pts <= lastPTS { return }
+        var waited = 0
+        while !input.isReadyForMoreMediaData && waited < patience { usleep(1000); waited += 1 }
         if input.isReadyForMoreMediaData, adaptor.append(pb, withPresentationTime: pts) {
             framesWritten += 1
             lastBuffer = pb
@@ -216,18 +233,21 @@ final class ScreenCapture: NSObject, CaptureSource, SCStreamOutput, SCStreamDele
         lock.withLock { streamError = error }
     }
 
-    /// Stop capturing and finish the file. The last frame is repeated at the stop time, so a still screen at the end
-    /// still lasts until the moment you stopped.
+    /// Stop capturing and finish the file at the stop time. The screen only sends frames when something changes, so
+    /// the last frame is repeated one frame before the stop: a still screen at the end lasts until you stopped.
     func finish(stopHost: UInt64 = mach_absolute_time()) async throws -> CaptureResult {
         if let s = stream { try? await s.stopCapture() }
         stream = nil
         let end = pauses.adjusted(stopHost)
+        let frame = CMTime(value: 1, timescale: CMTimeScale(fps))
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
             queue.async { [self] in
-                if let pb = lastBuffer, lastPTS.isValid, end > lastPTS, let input, let adaptor, writer?.status == .writing {
+                let tail = CMTimeSubtract(end, frame)
+                if let pb = lastBuffer, lastPTS.isValid, tail > lastPTS, let input, let adaptor, writer?.status == .writing {
                     while !input.isReadyForMoreMediaData { usleep(1000) }
-                    if adaptor.append(pb, withPresentationTime: end) { lastPTS = end }
+                    if adaptor.append(pb, withPresentationTime: tail) { framesWritten += 1 }
                 }
+                if lastPTS.isValid, end > lastPTS { lastPTS = end }
                 lastBuffer = nil
                 c.resume()
             }
