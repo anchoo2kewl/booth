@@ -14,11 +14,14 @@ protocol BoothMode {
     func inspector(_ state: AppState) -> AnyView?
     /// Commands for the Mode menu while this mode is active.
     var commands: [ModeCommand] { get }
+    /// Give a project the tracks this mode works with, when it's opened (a no-op when they're already there).
+    func prepare(_ project: inout Project)
 }
 
 extension BoothMode {
     func inspector(_ state: AppState) -> AnyView? { nil }
     var commands: [ModeCommand] { [] }
+    func prepare(_ project: inout Project) {}
 }
 
 struct ModeCommand: Identifiable {

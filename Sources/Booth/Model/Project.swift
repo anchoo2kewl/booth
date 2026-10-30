@@ -17,17 +17,21 @@ struct Pass: Codable, Identifiable, Hashable {
     var enabled = true
 }
 
-/// A script being voiced: the edited lines, the video, every pass, and the transcription of the composite.
+/// A video being voiced: its timeline (the video, every take, the timed lines, and whatever other modes add), plus
+/// Booth's analysis of the takes.
+///
+/// Booth's own view of the timeline is `videoPath`/`videoDuration` (the picture track), `passes` (the voice track) and
+/// `lines` (the script track): computed over the timeline, so the timeline is the one source of truth.
+/// project.json also carries those four as plain keys, written but ignored on read, so a Booth from before the
+/// timeline can still open the project.
 struct Project: Codable, Identifiable {
     var id: String                       // folder name under ProjectStore.root (the script's stem for imported scripts)
     var title: String
     /// The .md script this project is synced with, if any. Projects made from a video alone have none.
     var scriptPath: String?
-    var videoPath: String
     var referencePath: String?
-    var videoDuration: Double
-    var lines: [ScriptLine]
-    var passes: [Pass] = []
+    /// Everything on the project's clock. Shared by every mode.
+    var timeline = Timeline()
     /// Words of the current composite, on the video timeline. Cleared when the composite changes.
     var words: [TimedWord]?
     /// Words of the reference read (the synthetic voice), for "how long does this line actually take".
@@ -44,6 +48,20 @@ struct Project: Codable, Identifiable {
     var unmapped: [Int]?
     /// Lines were added, removed, split or merged since the .md was last written.
     var structureEdited: Bool?
+    /// Per-mode settings (e.g. Stage's look, Cutting Room's view), keyed by mode id.
+    var documents: [String: JSONValue]?
+
+    init(id: String, title: String, scriptPath: String?, videoPath: String, referencePath: String?,
+         videoDuration: Double, lines: [ScriptLine], passes: [Pass] = []) {
+        self.id = id
+        self.title = title
+        self.scriptPath = scriptPath
+        self.referencePath = referencePath
+        self.videoDuration = videoDuration
+        self.videoPath = videoPath
+        self.passes = passes
+        self.lines = lines
+    }
 
     var dir: URL { ProjectStore.root.appendingPathComponent(id, isDirectory: true) }
     var passesDir: URL { dir.appendingPathComponent("passes", isDirectory: true) }
@@ -67,6 +85,150 @@ struct Project: Codable, Identifiable {
     }
 
     func line(_ n: Int) -> ScriptLine? { lines.first { $0.n == n } }
+
+    // MARK: Booth's view of the timeline
+
+    static let videoSourceID = "video"
+
+    /// The video being voiced: the picture track's clip.
+    var videoPath: String {
+        get { timeline.source(timeline.track(role: TrackRole.picture)?.clips.first?.source)?.path ?? "" }
+        set {
+            timeline.upsert(MediaSource(id: Self.videoSourceID, kind: .video, path: newValue, duration: videoDuration))
+            let end = videoDuration
+            timeline.withTrack(role: TrackRole.picture, kind: .video, name: "Picture") {
+                $0.clips = [Clip(id: Self.videoSourceID, source: Self.videoSourceID, start: 0, end: end)]
+            }
+        }
+    }
+
+    var videoDuration: Double {
+        get { timeline.duration }
+        set {
+            timeline.duration = newValue
+            if let i = timeline.tracks.firstIndex(where: { $0.role == TrackRole.picture }) {
+                for k in timeline.tracks[i].clips.indices { timeline.tracks[i].clips[k].end = newValue }
+            }
+            if let i = timeline.sources.firstIndex(where: { $0.id == Self.videoSourceID }) { timeline.sources[i].duration = newValue }
+        }
+    }
+
+    /// Takes: the voice track's clips, in recording order (later ones cover earlier ones).
+    var passes: [Pass] {
+        get {
+            (timeline.track(role: TrackRole.voice)?.clips ?? []).map { c in
+                let path = timeline.source(c.source)?.path ?? ""
+                return Pass(id: c.id, kind: Pass.Kind(rawValue: c.role ?? "") ?? .full,
+                            file: path.hasPrefix("passes/") ? String(path.dropFirst(7)) : path,
+                            start: c.start - c.sourceIn, from: c.start, to: c.end, label: c.label ?? "",
+                            created: c.created ?? .distantPast, enabled: c.enabled)
+            }
+        }
+        set {
+            let old = Dictionary((timeline.track(role: TrackRole.voice)?.clips ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            timeline.withTrack(role: TrackRole.voice, kind: .audio, name: "Voice") { t in
+                t.clips = newValue.map { p in
+                    // Keep the stored offset when the pass's anchor is unchanged, so round trips are exact.
+                    let sourceIn = old[p.id].flatMap { $0.start - $0.sourceIn == p.start ? $0.sourceIn : nil } ?? (p.from - p.start)
+                    return Clip(id: p.id, source: "take-\(p.id)", sourceIn: sourceIn, start: p.from, end: p.to,
+                                enabled: p.enabled, label: p.label, role: p.kind.rawValue, created: p.created)
+                }
+            }
+            for p in newValue {
+                timeline.upsert(MediaSource(id: "take-\(p.id)", kind: .audio, path: "passes/\(p.file)", relative: true))
+            }
+            let keep = Set(newValue.map { "take-\($0.id)" })
+            timeline.sources.removeAll { $0.id.hasPrefix("take-") && !keep.contains($0.id) }
+        }
+    }
+
+    /// Timed lines: the script track's text clips.
+    var lines: [ScriptLine] {
+        get {
+            (timeline.track(role: TrackRole.script)?.clips ?? []).enumerated().map { i, c in
+                let b = c.text ?? TextBody(text: "")
+                return ScriptLine(n: b.number ?? i + 1, start: c.start, finish: c.end, onScreen: b.note ?? "",
+                                  text: b.text, original: b.original ?? b.text)
+            }
+        }
+        set {
+            timeline.withTrack(role: TrackRole.script, kind: .text, name: "Script") { t in
+                t.clips = newValue.map { l in
+                    Clip(id: "line-\(l.n)", start: l.start, end: l.finish,
+                         text: TextBody(text: l.text, original: l.original, note: l.onScreen.isEmpty ? nil : l.onScreen, number: l.n))
+                }
+            }
+        }
+    }
+
+    // MARK: Per-mode documents
+
+    func document<T: Decodable>(_ mode: String, as type: T.Type) -> T? { try? documents?[mode]?.decode(T.self) }
+
+    mutating func setDocument<T: Encodable>(_ mode: String, _ value: T) throws {
+        var d = documents ?? [:]
+        d[mode] = try JSONValue(encoding: value)
+        documents = d
+    }
+
+    // MARK: Coding
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, scriptPath, referencePath, timeline, words, referenceWords, measuredPace, preset, outputLUFS
+        case updated, scriptHash, unmapped, structureEdited, documents
+        // Written for older builds; read only when there's no timeline yet.
+        case videoPath, videoDuration, lines, passes
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        scriptPath = try c.decodeIfPresent(String.self, forKey: .scriptPath)
+        referencePath = try c.decodeIfPresent(String.self, forKey: .referencePath)
+        words = try c.decodeIfPresent([TimedWord].self, forKey: .words)
+        referenceWords = try c.decodeIfPresent([TimedWord].self, forKey: .referenceWords)
+        measuredPace = try c.decodeIfPresent(Double.self, forKey: .measuredPace)
+        preset = try c.decodeIfPresent(String.self, forKey: .preset) ?? "SM57"
+        outputLUFS = try c.decodeIfPresent(Double.self, forKey: .outputLUFS)
+        updated = try c.decodeIfPresent(Date.self, forKey: .updated) ?? Date()
+        scriptHash = try c.decodeIfPresent(String.self, forKey: .scriptHash)
+        unmapped = try c.decodeIfPresent([Int].self, forKey: .unmapped)
+        structureEdited = try c.decodeIfPresent(Bool.self, forKey: .structureEdited)
+        documents = try c.decodeIfPresent([String: JSONValue].self, forKey: .documents)
+        if let t = try c.decodeIfPresent(Timeline.self, forKey: .timeline) {
+            timeline = t
+        } else {
+            // A project from before the timeline: build it from the flat fields.
+            videoDuration = try c.decode(Double.self, forKey: .videoDuration)
+            videoPath = try c.decode(String.self, forKey: .videoPath)
+            passes = try c.decodeIfPresent([Pass].self, forKey: .passes) ?? []
+            lines = try c.decode([ScriptLine].self, forKey: .lines)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(title, forKey: .title)
+        try c.encodeIfPresent(scriptPath, forKey: .scriptPath)
+        try c.encodeIfPresent(referencePath, forKey: .referencePath)
+        try c.encode(timeline, forKey: .timeline)
+        try c.encodeIfPresent(words, forKey: .words)
+        try c.encodeIfPresent(referenceWords, forKey: .referenceWords)
+        try c.encodeIfPresent(measuredPace, forKey: .measuredPace)
+        try c.encode(preset, forKey: .preset)
+        try c.encodeIfPresent(outputLUFS, forKey: .outputLUFS)
+        try c.encode(updated, forKey: .updated)
+        try c.encodeIfPresent(scriptHash, forKey: .scriptHash)
+        try c.encodeIfPresent(unmapped, forKey: .unmapped)
+        try c.encodeIfPresent(structureEdited, forKey: .structureEdited)
+        try c.encodeIfPresent(documents, forKey: .documents)
+        try c.encode(videoPath, forKey: .videoPath)
+        try c.encode(videoDuration, forKey: .videoDuration)
+        try c.encode(lines, forKey: .lines)
+        try c.encode(passes, forKey: .passes)
+    }
 }
 
 enum ProjectError: LocalizedError {
@@ -84,9 +246,11 @@ enum ProjectError: LocalizedError {
 }
 
 enum ProjectStore {
+    /// ~/Music/Booth/Projects, or BOOTH_PROJECTS_DIR (for tests on a copy).
     static var root: URL {
-        let dir = FileManager.default.urls(for: .musicDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Booth/Projects", isDirectory: true)
+        let env = ProcessInfo.processInfo.environment["BOOTH_PROJECTS_DIR"].flatMap { $0.isEmpty ? nil : $0 }
+        let dir = env.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true) }
+            ?? FileManager.default.urls(for: .musicDirectory, in: .userDomainMask)[0].appendingPathComponent("Booth/Projects", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
@@ -256,10 +420,9 @@ enum ProjectStore {
 
     /// The video's own speech, grouped into lines at pauses: a starting point for re-voicing a narrated video.
     static func draftLines(fromAudioOf video: URL, duration: Double) async throws -> [ScriptLine] {
-        let audio = try await VideoAudio.decode(video, rate: 16000)
-        let words = try Transcriber.words(audio)
+        let words = try await TranscriptionService.words(ofMedia: video)
         guard !words.isEmpty else { throw LineImport.ImportError.noSpeech }
-        return LineImport.fromWords(words, duration: duration)
+        return TranscriptionService.lines(words, duration: duration)
     }
 
     static func cleanStem(_ video: URL) -> String {
@@ -319,29 +482,10 @@ enum ProjectStore {
     // MARK: - Composite
 
     static let rate = 48000.0
-    static let crossfade = 0.015
 
     /// Lay every enabled pass onto silence, in order, with short crossfades at each punch edge.
     static func renderComposite(_ p: Project) throws -> AudioBuffer {
-        let fs = rate
-        var out = [Float](repeating: 0, count: Int(p.videoDuration * fs))
-        let xf = max(1, Int(crossfade * fs))
-        for pass in p.passes where pass.enabled {
-            let src = AudioIO.resample(try AudioIO.load(p.passesDir.appendingPathComponent(pass.file)), to: fs).samples
-            let a = Int((pass.from * fs).rounded()), b = Int((pass.to * fs).rounded())
-            let shift = Int((pass.start * fs).rounded())
-            let lo = max(0, a - xf), hi = min(out.count, b + xf)
-            guard hi > lo else { continue }
-            for i in lo..<hi {
-                let rise = Float(i - (a - xf)) / Float(2 * xf)
-                let fall = Float((b + xf) - i) / Float(2 * xf)
-                let w = max(0, min(1, min(rise, fall)))
-                let j = i - shift
-                let s: Float = j >= 0 && j < src.count ? src[j] : 0
-                out[i] = out[i] * (1 - w) + s * w
-            }
-        }
-        return AudioBuffer(samples: out, sampleRate: fs)
+        try VoiceOverCompositor().renderAudio(p, rate: rate)
     }
 
     /// Re-render composite.wav and drop the now-stale transcription.

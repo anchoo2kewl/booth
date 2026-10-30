@@ -298,7 +298,7 @@ enum MCPServer {
             let overrides = a["settings"] as? [String: Any] ?? [:]
             if let t = overrides["targetLUFS"] as? Double { p.outputLUFS = t }
             let settings = try ChainSettings.merged(overrides, over: preset.settings.withOutput(lufs: p.outputLUFS))
-            let out = try Processor.run(try AudioIO.load(p.compositeURL), settings: settings)
+            let out = try VoiceChainEffect(settings: settings).process(try AudioIO.load(p.compositeURL))
             try AudioIO.save(out, to: p.processedURL, format: .pcm24)
             p.preset = preset.name
             try ProjectStore.save(p)
@@ -308,7 +308,8 @@ enum MCPServer {
                     ?? ExportPaths.defaultURL(p)
                 let proj = p
                 try blocking {
-                    try await Export.run(videoURL: proj.videoURL, takeURL: proj.processedURL, to: dest, options: ExportOptions())
+                    try await ExportService.export(proj, compositor: VoiceOverCompositor(), audio: proj.processedURL,
+                                                   preset: .passthrough, to: dest)
                 }
                 result["video"] = dest.path
             }

@@ -22,6 +22,9 @@ final class AppState: ObservableObject {
         var stopAt: Double
     }
 
+    /// The mic capture for the take in progress.
+    private var capture: MicrophoneCapture?
+
     // MARK: Devices
     @Published var devices: [InputDevice] = []
     @Published var deviceUID = UserDefaults.standard.string(forKey: "deviceUID") ?? "" {
@@ -43,6 +46,11 @@ final class AppState: ObservableObject {
     @Published var project: Project?
     @Published var showNewProject = false
     @Published var showPasteLines = false
+
+    // MARK: Undo
+    /// Snapshots of the open project's timeline before each edit. Cleared when another project opens.
+    let undo = UndoStack<Timeline>()
+    private var lastTextEdit: (line: Int, at: Date)?
 
     // MARK: Mode
     @Published var modeID = UserDefaults.standard.string(forKey: "mode") ?? "booth"
@@ -232,6 +240,10 @@ final class AppState: ObservableObject {
     }
 
     func show(_ p: Project) {
+        var p = p
+        if project?.id != p.id { undo.clear(); TakeFiles.purge(in: p) }
+        // Every mode gets its tracks; Booth's are the picture, voice and script tracks.
+        for m in Modes.all { m.prepare(&p) }
         project = p
         presetName = p.preset
         outputLUFS = p.outputLUFS ?? outputLUFS
@@ -249,7 +261,8 @@ final class AppState: ObservableObject {
         guard recording == nil, busy == nil, let p = project, let m = ProjectStore.modified(p.id) else { return }
         if let seen = seenStamp, m <= seen { return }
         seenStamp = m
-        if let fresh = ProjectStore.load(p.id) {
+        if var fresh = ProjectStore.load(p.id) {
+            for m in Modes.all { m.prepare(&fresh) }
             // A touch without a change (or our own save) must not republish: that re-lays out the whole window.
             let enc = JSONEncoder()
             enc.outputFormatting = .sortedKeys
@@ -292,6 +305,11 @@ final class AppState: ObservableObject {
 
     func setText(_ text: String, line n: Int) {
         guard var p = project, let i = p.lines.firstIndex(where: { $0.n == n }), p.lines[i].text != text else { return }
+        // One undo step per burst of typing in a line.
+        if lastTextEdit?.line != n || Date().timeIntervalSince(lastTextEdit?.at ?? .distantPast) > 1.5 {
+            undo.push(p.timeline, "Typing")
+        }
+        lastTextEdit = (n, Date())
         p.lines[i].text = text
         project = p
         if selectedLine == n { wordSel = nil }
@@ -316,13 +334,47 @@ final class AppState: ObservableObject {
         }
     }
 
+    // MARK: - Timeline edits & undo
+
+    /// Edit the open project's timeline as one undoable step (what modes use to change tracks and clips).
+    func updateTimeline(_ name: String, _ edit: (inout Timeline) -> Void) {
+        guard var p = project, recording == nil else { return }
+        let before = p.timeline
+        edit(&p.timeline)
+        guard p.timeline != before else { return }
+        undo.push(before, name)
+        project = p
+        persist()
+    }
+
+    func undoEdit() { step(undo: true) }
+    func redoEdit() { step(undo: false) }
+
+    private func step(undo isUndo: Bool) {
+        guard var p = project, recording == nil else { return }
+        guard let t = isUndo ? undo.undo(current: p.timeline) : undo.redo(current: p.timeline) else { return }
+        let passesBefore = p.passes
+        p.timeline = t
+        for pass in p.passes { TakeFiles.restore(pass.file, in: p) }
+        LineEdit.renumber(&p)
+        project = p
+        if let s = selectedLine, p.line(s) == nil { selectedLine = p.lines.last?.n }
+        wordSel = nil
+        lastTextEdit = nil
+        persist()
+        refreshProjects()
+        if p.passes != passesBefore { rebuildAndTranscribe() }
+    }
+
     // MARK: - Editing lines
 
     /// Run a line edit on the open project; select the line it returns, save, and refit.
-    private func editLines(_ f: (inout Project) throws -> Int?) {
+    private func editLines(_ name: String, _ f: (inout Project) throws -> Int?) {
         guard recording == nil, var p = project else { return }
+        let before = p.timeline
         do {
             let n = try f(&p)
+            if p.timeline != before { undo.push(before, name) }
             project = p
             if let n { selectedLine = n } else if let s = selectedLine, p.line(s) == nil { selectedLine = p.lines.last?.n }
             wordSel = nil
@@ -334,38 +386,38 @@ final class AppState: ObservableObject {
     }
 
     func addLine(text: String = "") {
-        editLines { try LineEdit.add(&$0, text: text, at: time) }
+        editLines("Add Line") { try LineEdit.add(&$0, text: text, at: time) }
     }
 
     func deleteLine() {
         guard let n = selectedLine else { return }
-        editLines { try LineEdit.delete(&$0, line: n); return nil }
+        editLines("Delete Line") { try LineEdit.delete(&$0, line: n); return nil }
     }
 
     func splitLine() {
         guard let n = selectedLine else { return }
         let k = wordSel?.lowerBound
-        editLines { try LineEdit.split(&$0, line: n, beforeWord: k.flatMap { $0 > 0 ? $0 : nil }) }
+        editLines("Split Line") { try LineEdit.split(&$0, line: n, beforeWord: k.flatMap { $0 > 0 ? $0 : nil }) }
     }
 
     func mergeLine() {
         guard let n = selectedLine else { return }
-        editLines { try LineEdit.merge(&$0, line: n) }
+        editLines("Merge Lines") { try LineEdit.merge(&$0, line: n) }
     }
 
     /// Set the selected line's start or finish to the playhead (mark in / mark out).
     func markLine(start: Bool) {
         guard let n = selectedLine else { return }
         let t = time
-        editLines { try LineEdit.setTimes(&$0, line: n, start: start ? t : nil, finish: start ? nil : t) }
+        editLines("Set Line Time") { try LineEdit.setTimes(&$0, line: n, start: start ? t : nil, finish: start ? nil : t) }
     }
 
     func setLineTimes(_ n: Int, start: Double? = nil, finish: Double? = nil) {
-        editLines { try LineEdit.setTimes(&$0, line: n, start: start, finish: finish) }
+        editLines("Set Line Time") { try LineEdit.setTimes(&$0, line: n, start: start, finish: finish) }
     }
 
     func nudgeLine(_ n: Int, start ds: Double = 0, finish df: Double = 0) {
-        editLines { try LineEdit.nudge(&$0, line: n, start: ds, finish: df) }
+        editLines("Nudge Line") { try LineEdit.nudge(&$0, line: n, start: ds, finish: df) }
     }
 
     /// Replace the open project's lines (asks first when it already has some).
@@ -379,6 +431,7 @@ final class AppState: ObservableObject {
             a.addButton(withTitle: "Cancel")
             guard a.runModal() == .alertFirstButtonReturn else { return }
         }
+        undo.push(p.timeline, "Replace Lines")
         p.lines = lines.map { var l = $0; l.finish = min(l.finish, p.videoDuration); return l }
         LineEdit.renumber(&p)
         p.unmapped = nil
@@ -571,19 +624,20 @@ final class AppState: ObservableObject {
                 await player.seek(to: CMTime(seconds: playFrom, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
 
                 try FileManager.default.createDirectory(at: p.passesDir, withIntermediateDirectories: true)
-                try rec.startRecording(to: p.passesDir.appendingPathComponent(file))
-                for _ in 0..<200 where rec.firstSampleHostTime == 0 {
-                    try await Task.sleep(nanoseconds: 5_000_000)
-                }
+                let mic = MicrophoneCapture(recorder: rec)
+                try mic.start(writingTo: p.passesDir.appendingPathComponent(file))
+                capture = mic
+                await mic.waitForFirstSample()
                 // Start the video on a host-clock instant shortly ahead, so the take's sample 0 maps exactly onto video time.
-                let startAt = CMTimeAdd(CMClockGetTime(CMClockGetHostTimeClock()), CMTime(seconds: 0.3, preferredTimescale: 1_000_000_000))
+                let startAt = CMTimeAdd(CaptureClock.now, CMTime(seconds: 0.3, preferredTimescale: 1_000_000_000))
                 player.setRate(1, time: CMTime(seconds: playFrom, preferredTimescale: 600), atHostTime: startAt)
                 playing = true
                 recording = Recording(kind: kind, range: range, label: label, line: line, words: words, file: file,
                                       playFrom: playFrom, startAt: startAt, stopAt: stopAt)
                 if let line { selectedLine = line }
             } catch {
-                _ = try? rec.stopRecording()
+                _ = try? capture?.stop()
+                capture = nil
                 message = error.localizedDescription
                 reloadPlayer()
             }
@@ -592,14 +646,16 @@ final class AppState: ObservableObject {
 
     /// Stops recording (or playback) and lands the pass.
     func stop() {
-        guard let r = recording, var p = project, let rec = recorder else {
+        guard let r = recording, var p = project, let mic = capture else {
             player.pause(); playing = false; return
         }
         player.pause()
         playing = false
         recording = nil
-        let secs = (try? rec.stopRecording()) ?? 0
-        let first = rec.firstSampleHostTime
+        capture = nil
+        let result = try? mic.stop()
+        let secs = result?.duration ?? 0
+        let first = result?.firstSampleHostTime ?? 0
         let url = p.passesDir.appendingPathComponent(r.file)
         guard first != 0 else {
             try? FileManager.default.removeItem(at: url)
@@ -607,8 +663,7 @@ final class AppState: ObservableObject {
             reloadPlayer()
             return
         }
-        let firstT = CMClockMakeHostTimeFromSystemUnits(first)
-        let start = r.playFrom + CMTimeGetSeconds(CMTimeSubtract(firstT, r.startAt))
+        let start = CaptureClock.timelinePosition(firstSampleHostTime: first, playbackStartedAt: r.startAt, from: r.playFrom)
         let from = max(r.range.lowerBound, start)
         let to = min(r.range.upperBound, start + secs, p.videoDuration)
         guard to - from > 0.1 else {
@@ -617,6 +672,7 @@ final class AppState: ObservableObject {
             reloadPlayer()
             return
         }
+        undo.push(p.timeline, "Record \(r.label)")
         p.passes.append(Pass(id: UUID().uuidString, kind: r.kind, file: r.file, start: start, from: from, to: to,
                              label: r.label, created: Date()))
         project = p
@@ -626,6 +682,7 @@ final class AppState: ObservableObject {
 
     func setPass(_ id: String, enabled: Bool) {
         guard var p = project, let i = p.passes.firstIndex(where: { $0.id == id }) else { return }
+        undo.push(p.timeline, enabled ? "Enable Take" : "Disable Take")
         p.passes[i].enabled = enabled
         project = p
         rebuildAndTranscribe()
@@ -633,8 +690,9 @@ final class AppState: ObservableObject {
 
     func deletePass(_ id: String) {
         guard var p = project, let i = p.passes.firstIndex(where: { $0.id == id }) else { return }
+        undo.push(p.timeline, "Delete Take")
         let pass = p.passes.remove(at: i)
-        try? FileManager.default.trashItem(at: p.passesDir.appendingPathComponent(pass.file), resultingItemURL: nil)
+        TakeFiles.setAside(pass.file, in: p)
         project = p
         rebuildAndTranscribe()
     }
@@ -731,7 +789,7 @@ final class AppState: ObservableObject {
         Task {
             do {
                 let level = try await Task.detached {
-                    let out = try Processor.run(try AudioIO.load(p.compositeURL), settings: chain)
+                    let out = try VoiceChainEffect(settings: chain).process(try AudioIO.load(p.compositeURL))
                     try AudioIO.save(out, to: p.processedURL, format: .pcm24)
                     return Analysis.of(out)
                 }.value
@@ -759,7 +817,7 @@ final class AppState: ObservableObject {
         busy = "Exporting… 0%"
         Task {
             do {
-                try await Export.run(videoURL: p.videoURL, takeURL: take, to: dest, options: ExportOptions()) { f in
+                try await ExportService.export(p, compositor: VoiceOverCompositor(), audio: take, preset: .passthrough, to: dest) { f in
                     Task { @MainActor [weak self] in self?.busy = "Exporting… \(Int(f * 100))%" }
                 }
                 busy = nil
@@ -778,14 +836,8 @@ final class AppState: ObservableObject {
 enum Playback {
     static func item(_ p: Project, listen: AppState.Listen, muting: ClosedRange<Double>?) async throws -> AVPlayerItem {
         if listen == .reference, let ref = p.referencePath { return AVPlayerItem(url: URL(fileURLWithPath: ref)) }
-        let video = AVURLAsset(url: p.videoURL)
-        let comp = AVMutableComposition()
-        let dur = try await video.load(.duration)
-        if let vt = try await video.loadTracks(withMediaType: .video).first,
-           let ct = comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) {
-            try ct.insertTimeRange(CMTimeRange(start: .zero, duration: dur), of: vt, at: .zero)
-            ct.preferredTransform = try await vt.load(.preferredTransform)
-        }
+        let comp = try await CompositionBuilder.build(p, compositor: VoiceOverCompositor()).composition
+        let dur = CompositionBuilder.cm(p.videoDuration)
         let audioURL: URL? = switch listen {
         case .composite: p.hasComposite ? p.compositeURL : nil
         case .processed: p.processedIsCurrent ? p.processedURL : (p.hasComposite ? p.compositeURL : nil)

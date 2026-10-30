@@ -23,6 +23,17 @@ struct BoothApp: App {
                 Button("New Project…") { state.showNewProject = true }.keyboardShortcut("n")
                 Button("Import Script…") { state.openScriptPanel() }.keyboardShortcut("o")
             }
+            CommandGroup(replacing: .undoRedo) {
+                // Text fields keep their own undo while you type in them; otherwise ⌘Z steps through timeline edits.
+                Button(state.undo.undoName.map { "Undo \($0)" } ?? "Undo") {
+                    if Self.editingText { NSApp.sendAction(Selector(("undo:")), to: nil, from: nil) } else { state.undoEdit() }
+                }
+                .keyboardShortcut("z")
+                Button(state.undo.redoName.map { "Redo \($0)" } ?? "Redo") {
+                    if Self.editingText { NSApp.sendAction(Selector(("redo:")), to: nil, from: nil) } else { state.redoEdit() }
+                }
+                .keyboardShortcut("z", modifiers: [.command, .shift])
+            }
             CommandMenu("Take") {
                 Button(state.playing ? "Pause" : "Play") { state.togglePlay() }
                     .keyboardShortcut(.return, modifiers: [.command])   // not Space: that would steal typing in line edits
@@ -58,6 +69,11 @@ struct BoothApp: App {
                 .background(Color.black)
         }
     }
+}
+
+extension BoothApp {
+    /// A text field (or text view) has the keyboard focus.
+    @MainActor static var editingText: Bool { NSApp.keyWindow?.firstResponder is NSTextView }
 }
 
 /// The window's content: whichever mode is active, with the mode switcher in the toolbar.

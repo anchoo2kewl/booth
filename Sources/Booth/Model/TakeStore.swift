@@ -177,3 +177,34 @@ enum TakeStore {
         String(s.map { "/:\\".contains($0) ? "-" : $0 }).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
+
+/// Deleted takes go to passes/.deleted rather than the Trash, so undo can bring them back.
+/// Files there for more than a week are moved to the Trash when the project is next opened.
+enum TakeFiles {
+    static func setAside(_ file: String, in p: Project) {
+        let fm = FileManager.default
+        let dir = p.passesDir.appendingPathComponent(".deleted", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dest = dir.appendingPathComponent(file)
+        try? fm.removeItem(at: dest)
+        try? fm.moveItem(at: p.passesDir.appendingPathComponent(file), to: dest)
+        try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: dest.path)
+    }
+
+    static func restore(_ file: String, in p: Project) {
+        let fm = FileManager.default
+        let live = p.passesDir.appendingPathComponent(file)
+        let aside = p.passesDir.appendingPathComponent(".deleted").appendingPathComponent(file)
+        if !fm.fileExists(atPath: live.path), fm.fileExists(atPath: aside.path) { try? fm.moveItem(at: aside, to: live) }
+    }
+
+    static func purge(in p: Project, olderThan days: Double = 7) {
+        let fm = FileManager.default
+        let dir = p.passesDir.appendingPathComponent(".deleted", isDirectory: true)
+        let cutoff = Date().addingTimeInterval(-days * 86400)
+        for u in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
+            let m = (try? u.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            if m < cutoff { try? fm.trashItem(at: u, resultingItemURL: nil) }
+        }
+    }
+}

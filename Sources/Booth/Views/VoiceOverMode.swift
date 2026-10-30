@@ -8,6 +8,12 @@ struct VoiceOverMode: BoothMode {
 
     func makeView(_ state: AppState) -> AnyView { AnyView(MainView()) }
 
+    /// Booth works on three tracks: the picture being voiced, the voice takes, and the timed lines.
+    func prepare(_ project: inout Project) {
+        project.timeline.withTrack(role: TrackRole.voice, kind: .audio, name: "Voice") { _ in }
+        project.timeline.withTrack(role: TrackRole.script, kind: .text, name: "Script") { _ in }
+    }
+
     var commands: [ModeCommand] {
         [
             ModeCommand(title: "Add Line", key: "n", modifiers: [.command, .shift]) { $0.addLine() },
