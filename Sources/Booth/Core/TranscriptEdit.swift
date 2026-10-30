@@ -154,18 +154,10 @@ extension Timeline {
     /// Timeline ranges that play `sourceCuts` (times on the source clock of the clips on the track with `role`),
     /// merged and sorted.
     func timelineRanges(for sourceCuts: [CutRange], through role: String) -> [ClosedRange<Double>] {
-        guard let track = track(role: role) else { return [] }
-        var out: [ClosedRange<Double>] = []
-        for c in sourceCuts {
-            for clip in track.clips where clip.enabled {
-                let a = max(c.start, clip.sourceIn), b = min(c.end, clip.sourceOut)
-                guard b > a else { continue }
-                let ta = clip.start + (a - clip.sourceIn) / clip.speed, tb = clip.start + (b - clip.sourceIn) / clip.speed
-                out.append(ta...tb)
-            }
-        }
+        let map = TimeMap(track: track(role: role))
+        let all = sourceCuts.flatMap { map.ranges(source: $0.start, $0.end) }
         var merged: [ClosedRange<Double>] = []
-        for r in out.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+        for r in all.sorted(by: { $0.lowerBound < $1.lowerBound }) {
             if let last = merged.last, r.lowerBound <= last.upperBound + 0.0005 {
                 merged[merged.count - 1] = last.lowerBound...max(last.upperBound, r.upperBound)
             } else {
@@ -175,59 +167,19 @@ extension Timeline {
         return merged
     }
 
-    /// Remove timeline ranges and close the gaps, on every track except those with a role in `except` (tracks timed
-    /// on a recording's own clock, like Stage's zooms, follow the media and are left alone). Media clips split
-    /// around a cut, keeping their source positions; clips without media (text, effect segments) shorten. Captions
-    /// keep their words' timing.
+    /// Remove timeline ranges and close the gaps through the shared edit model (`TimelineEdit.removeRange`): media
+    /// splits keeping its source positions and links, callouts shorten, captions keep their words (they're stored
+    /// on their clips' own clock), markers move. Source-clock tracks (Stage's zooms and layouts) follow the media
+    /// through `TimeMap`, so they're never shifted; locked tracks and roles in `except` are left alone.
     mutating func rippleDelete(_ ranges: [ClosedRange<Double>], except: Set<String> = []) {
-        let sorted = ranges.filter { $0.upperBound > $0.lowerBound }.sorted { $0.lowerBound < $1.lowerBound }
-        guard !sorted.isEmpty else { return }
-        let cuts = TranscriptEdit.merge(sorted.map { CutRange(start: $0.lowerBound, end: $0.upperBound, reason: "cut") }, minLength: 0)
-        var captions = Captions.read(self)
-        let hadCaptions = track(role: TrackRole.captions) != nil
+        let cuts = TranscriptEdit.merge(ranges.filter { $0.upperBound > $0.lowerBound }
+            .map { CutRange(start: $0.lowerBound, end: $0.upperBound, reason: "cut") }, minLength: 0)
+        guard !cuts.isEmpty else { return }
+        let targets = TimelineEdit.rippleTracks(self, Set(tracks.indices))
+            .filter { !(tracks[$0].role.map(except.contains) ?? false) }
         // Later cuts first, so earlier positions are still valid when they're processed.
         for c in cuts.reversed() {
-            let a = c.start, b = c.end, len = b - a
-            for ti in tracks.indices where !(tracks[ti].role.map(except.contains) ?? false) && tracks[ti].role != TrackRole.captions {
-                var clips: [Clip] = []
-                for clip in tracks[ti].clips {
-                    if clip.end <= a { clips.append(clip); continue }
-                    if clip.start >= b {
-                        var x = clip; x.start -= len; x.end -= len; clips.append(x); continue
-                    }
-                    if clip.source != nil {
-                        if clip.start < a { var l = clip; l.end = a; clips.append(l) }
-                        if clip.end > b {
-                            var r = clip
-                            r.id = clip.start < a ? "\(clip.id)~\(Int((b * 1000).rounded()))" : clip.id
-                            r.sourceIn = clip.sourceTime(b)
-                            r.start = a; r.end = clip.end - len
-                            clips.append(r)
-                        }
-                    } else {
-                        var x = clip
-                        x.start = clip.start < a ? clip.start : a
-                        x.end = clip.end > b ? clip.end - len : a
-                        if x.end - x.start > 0.01 { clips.append(x) }
-                    }
-                }
-                tracks[ti].clips = clips
-            }
-            duration = max(0, duration - len)
-        }
-        if hadCaptions {
-            captions = captions.compactMap { cap in
-                var c = cap
-                c.words = cap.words.compactMap { w in
-                    guard let s = TranscriptEdit.map(w.start, through: cuts), let e = TranscriptEdit.map(w.end, through: cuts) else { return nil }
-                    return CaptionWord(text: w.text, start: s, end: e)
-                }
-                guard let first = c.words.first, let last = c.words.last else { return nil }
-                c.start = TranscriptEdit.map(cap.start, through: cuts) ?? first.start
-                c.end = max(TranscriptEdit.map(cap.end, through: cuts) ?? last.end, last.end)
-                return c
-            }
-            Captions.write(captions, to: &self)
+            TimelineEdit.removeRange(&self, c.start, c.end, tracks: targets, ripple: true)
         }
     }
 }

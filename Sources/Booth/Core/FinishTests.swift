@@ -140,8 +140,9 @@ enum FinishTests {
         check(tl.track(role: "zoom")!.clips[0].start == 4, "tracks on the recording's clock are left alone")
         let note = tl.track(role: "note")!.clips[0]
         check(note.start == 1 && note.end == 4, "a text clip across the cut shortens (1–4)")
-        let cap = Captions.read(tl)[0]
-        check(cap.words.map(\.text) == ["a", "c"] && abs(cap.words[1].start - 2.5) < 1e-9, "caption words in the cut go, later ones move up")
+        // Captions split at the cut like media (their words are on the clip's own clock).
+        let capWords = Captions.read(tl).flatMap(\.words)
+        check(capWords.map(\.text) == ["a", "c"] && abs(capWords[1].start - 2.5) < 1e-9, "caption words in the cut go, later ones move up")
     }
 
     // MARK: Audio

@@ -19,15 +19,31 @@ struct Transcript: Codable, Hashable {
     /// are dropped), timeline words as they are.
     func timelineWords(_ timeline: Timeline) -> [TimedWord] {
         guard clock == "recording" else { return words }
-        let track = timeline.track(role: TrackRole.picture) ?? timeline.tracks(.video).first
-        guard let clips = track?.clips.filter(\.enabled), !clips.isEmpty else { return words }
+        let map = TimeMap(track: timeline.track(role: TrackRole.picture) ?? timeline.tracks(.video).first)
+        guard !map.pieces.isEmpty else { return words }
         return words.compactMap { w in
-            guard let c = clips.first(where: { $0.sourceIn - 1e-6 <= w.s && w.s < $0.sourceOut }) else { return nil }
+            guard let s = map.timeline(w.s).first,
+                  let piece = map.pieces.first(where: { $0.start <= s + 1e-9 && s < $0.end }) else { return nil }
             var x = w
-            x.s = c.start + (w.s - c.sourceIn) / c.speed
-            x.e = min(c.end, c.start + (w.e - c.sourceIn) / c.speed)
+            x.s = s
+            x.e = min(piece.end, piece.start + (w.e - piece.sourceIn) / piece.speed)
             return x
         }
+    }
+
+    /// The file the picture plays (its first clip's source), for transcribing a project that isn't a recording.
+    static func pictureSourceURL(_ p: Project) -> URL? {
+        let track = p.timeline.track(role: TrackRole.picture) ?? p.timeline.tracks(.video).first
+        guard let id = track?.clips.first?.source, let src = p.timeline.source(id) else { return nil }
+        return src.url(in: p.dir)
+    }
+
+    /// Transcribe a media file's own sound onto its own clock (the picture's source clock).
+    static func transcribe(media url: URL) async throws -> [TimedWord] {
+        let audio = try await VideoAudio.decode(url, rate: 16000)
+        let words = try TranscriptionService.words(audio)
+        guard !words.isEmpty else { throw LineImport.ImportError.noSpeech }
+        return words
     }
 
     /// Transcribe a recording's voice (the mic, else system audio) onto the recording clock.

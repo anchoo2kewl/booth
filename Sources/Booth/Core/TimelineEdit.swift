@@ -163,6 +163,22 @@ enum TimelineEdit {
         return (l, r)
     }
 
+    /// Keyframes (clip-relative) inside `lo…hi` go; later ones move back by the gap.
+    static func dropKeyframes(_ effects: [EffectInstance], from lo: Double, to hi: Double) -> [EffectInstance] {
+        effects.map { e in
+            var e = e
+            for (k, p) in e.params {
+                let kept = p.keyframes.compactMap { f -> Keyframe<Double>? in
+                    if f.t < lo { return f }
+                    if f.t <= hi { return nil }
+                    var g = f; g.t -= hi - lo; return g
+                }
+                e.params[k] = Param(keyframes: kept.isEmpty ? Array(p.keyframes.filter { $0.t < lo }.suffix(1)) : kept)
+            }
+            return e
+        }
+    }
+
     static func shiftKeyframes(_ effects: [EffectInstance], by dt: Double) -> [EffectInstance] {
         effects.map { e in
             var e = e
@@ -180,10 +196,21 @@ enum TimelineEdit {
         let d = b - a
         for i in tracks.sorted() where tl.tracks.indices.contains(i) {
             var out: [Clip] = []
+            // A callout, line or effect segment that spans the whole cut stays one clip, shorter: two pieces would
+            // show the same line twice, or play out and in animations back to back at the cut. Media and captions
+            // split instead: their content is on their own clock, so each piece keeps its part.
+            let shortensAcross = ripple && [.overlay, .effect, .text].contains(tl.tracks[i].kind)
+                && tl.tracks[i].role != TrackRole.captions
             for c in tl.tracks[i].clips {
                 if c.end <= a + 1e-9 { out.append(c); continue }
                 if c.start >= b - 1e-9 {
                     out.append(ripple ? shifted(c, by: -d) : c); continue
+                }
+                if shortensAcross, c.source == nil, c.start < a - 1e-9, c.end > b + 1e-9 {
+                    var x = c
+                    x.end -= d
+                    x.effects = c.effects.map { dropKeyframes($0, from: a - c.start, to: b - c.start) }
+                    out.append(x); continue
                 }
                 if c.start < a - 1e-9 {
                     var l = c; l.end = a
@@ -483,7 +510,11 @@ enum TimelineEdit {
             closeGaps(&tl, track: i)
             return
         }
-        let ends = tl.tracks.filter { !$0.onSourceClock && $0.kind != .effect }.flatMap { $0.clips.map(\.end) }
+        // The media sets the length. Callouts, lines and captions moved past the end don't stretch the video; a
+        // timeline with no media at all takes its length from whatever it has.
+        let live = tl.tracks.filter { !$0.onSourceClock && $0.kind != .effect }
+        let media = live.filter { [.video, .audio].contains($0.kind) }.flatMap { $0.clips.map(\.end) }
+        let ends = media.isEmpty ? live.flatMap { $0.clips.map(\.end) } : media
         if let m = ends.max(), m > 0 { tl.duration = m }
     }
 }

@@ -183,20 +183,38 @@ enum Captions {
 
     /// The captions track's clips as captions (words kept in each clip's params).
     static func read(_ timeline: Timeline) -> [Caption] {
-        (timeline.track(role: TrackRole.captions)?.clips ?? []).filter(\.enabled).map { c in
-            let words = (c.params?["words"]).flatMap { try? $0.decode([CaptionWord].self) }
-                ?? spread((c.text?.text ?? "").split(whereSeparator: \.isWhitespace).map(String.init), from: c.start, to: c.end)
+        (timeline.track(role: TrackRole.captions)?.clips ?? []).filter(\.enabled).compactMap { c in
+            var words: [CaptionWord]
+            if let stored = (c.params?["words"]).flatMap({ try? $0.decode([CaptionWord].self) }) {
+                if c.params?["wordClock"]?.string == "clip" {
+                    // Stored on the clip's own clock (like a media clip's source time), so moves, trims, splits and
+                    // ripples made by any timeline edit carry the words with them.
+                    words = stored.compactMap { w in
+                        guard w.start >= c.sourceIn - 1e-6, w.start < c.sourceOut - 1e-6 else { return nil }
+                        let s = c.start + (w.start - c.sourceIn) / c.speed
+                        let e = min(c.end, c.start + (w.end - c.sourceIn) / c.speed)
+                        return CaptionWord(text: w.text, start: s, end: max(s, e))
+                    }
+                } else {
+                    // Older projects: words on the timeline clock.
+                    words = stored.filter { $0.start >= c.start - 1e-6 && $0.start < c.end }
+                }
+            } else {
+                words = spread((c.text?.text ?? "").split(whereSeparator: \.isWhitespace).map(String.init), from: c.start, to: c.end)
+            }
+            guard !words.isEmpty else { return nil }
             return Caption(id: c.id, start: c.start, end: c.end, words: words)
         }
         .sorted { $0.start < $1.start }
     }
 
-    /// Replace the captions track's clips.
+    /// Replace the captions track's clips. Word times are stored relative to their clip (see `read`).
     static func write(_ caps: [Caption], to timeline: inout Timeline) {
         timeline.withTrack(role: TrackRole.captions, kind: .text, name: "Captions") { t in
             t.clips = caps.map { c in
-                Clip(id: c.id, start: c.start, end: c.end, text: TextBody(text: c.text),
-                     params: ["words": (try? JSONValue(encoding: c.words)) ?? .null])
+                let rel = c.words.map { CaptionWord(text: $0.text, start: $0.start - c.start, end: $0.end - c.start) }
+                return Clip(id: c.id, start: c.start, end: c.end, text: TextBody(text: c.text),
+                            params: ["words": (try? JSONValue(encoding: rel)) ?? .null, "wordClock": .string("clip")])
             }
         }
     }
