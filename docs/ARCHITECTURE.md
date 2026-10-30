@@ -114,7 +114,7 @@ A **Compositor** says what the project looks and sounds like:
 
 | Compositor | Picture | Audio |
 |---|---|---|
-| `VoiceOverCompositor` (Booth) | passthrough | the voice track's takes, mixed exactly as Booth always has |
+| `VoiceOverCompositor` (Booth) | passthrough, or for a project that needs rendering (a Stage recording, an edit with callouts, several picture tracks, effects or transitions) its `picture` compositor (`VoiceOverCompositor.forProject`) | the voice track's takes, mixed exactly as Booth always has |
 | `StandardCompositor` | every visible video track, fitted, with clip and track effects | every unmuted audio track, summed |
 
 `CompositionBuilder.build` turns a timeline into an `AVMutableComposition`, with one composition track per video track
@@ -161,7 +161,12 @@ exported, in any order:
 - **Links.** Clips with the same `link` are edited together. A recording's screen, camera, mic and system audio share
   one, so splitting or speeding the picture does the same to its sound; pieces of a split keep a shared derived link.
 - **Ripple** shifts what follows on the edited tracks, their linked tracks, and every text, overlay and timeline-clock
-  effect track, so captions and callouts stay on their content. Locked tracks are never touched.
+  effect track, so captions and callouts stay on their content. Locked tracks are never touched. When a range is
+  removed (`removeRange`), media and caption clips split (their content is on their own clock, so each piece keeps its
+  part); a callout, line or effect segment spanning the whole range shortens instead, so a line never shows twice and
+  a callout doesn't animate out and back in at the cut.
+- **Length.** The timeline is as long as its media (video and audio tracks). Callouts, lines and captions moved past
+  the end don't lengthen it; a timeline with no media takes its length from whatever it holds.
 - **Recording time.** A track with `clock == Track.sourceClock` holds times in seconds of the recording, not the
   timeline. Stage's zoom and layout segments live there, so they ride along with every cut and speed change. `TimeMap`
   (built from the picture track) converts both ways: `source(at:)`, `timeline(_:)` (every place a source moment
@@ -193,7 +198,9 @@ caption style and source, the last export settings), read leniently so fields ad
 - **Captions.** `Captions.segment(words, rules)` cuts timed words into captions: a break at each pause over
   `pauseBreak`, at sentence ends, at a comma once a caption is mostly full, and before it needs more than `maxLines`
   lines of `maxCharsPerLine` or runs past `maxDuration`. `Captions.fromLines` makes them from Booth's timed lines.
-  They live on the `captions` track, one text clip each, with word times in the clip's params
+  They live on the `captions` track, one text clip each, with word times in the clip's params on the clip's own
+  clock (`wordClock: "clip"`, read through `sourceIn` and `speed` like a media clip's source time), so every timeline
+  edit (move, trim, split, ripple) carries the words along. Older projects stored timeline times and still read.
   (`Captions.read` / `Captions.write`). `Caption.setText` keeps timing: a word-for-word fix keeps each word's time, a
   rewrite spreads the new words across the caption. `Captions.srt` / `.vtt` write files.
 - **Burned-in captions.** `CaptionRenderer.overlay(captions, style, at:t, size:)` draws the caption showing at t (the
@@ -202,11 +209,15 @@ caption style and source, the last export settings), read leniently so fields ad
 - **Edit by transcript.** Pure functions from words to `CutRange`s on the words' clock: `remove(indices:)` (a run of
   words and the pause after it), `fillers(rules)` (um/uh always; "like", "so", "you know"… only when set off by a
   pause or comma, or when whisper was unsure of them), `tightenPauses(longerThan:to:)`, `merge`, `map(t, through:)`.
-  `Timeline.timelineRanges(for:through:)` turns source-clock cuts into timeline ranges, and
-  `Timeline.rippleDelete(ranges, except:)` removes them: media clips split and keep their source positions, text and
-  effect clips shorten, captions keep their word timing, and tracks in `except` (Stage's zooms and layouts, timed on
-  the recording) are left alone. A Stage project's transcript (`documents["transcript"]`) is on the recording clock,
-  so it survives cuts; `Transcript.timelineWords` maps it to the timeline.
+  `Timeline.timelineRanges(for:through:)` turns source-clock cuts into timeline ranges (through `TimeMap`), and
+  `Timeline.rippleDelete(ranges, except:)` removes them through the edit model above (`TimelineEdit.removeRange` on
+  `rippleTracks`): linked streams cut together, callouts and lines shorten, captions keep their words, markers move.
+  Source-clock tracks (Stage's zooms and layouts) are never shifted; they follow the picture through `TimeMap`. A
+  transcript (`documents["transcript"]`) is on the picture's source clock (a Stage recording's clock, or the picture
+  file's own for other projects), so it survives cuts; `Transcript.timelineWords` maps it to the timeline.
+- **Loudness, one model in every mode.** Each source has its own cleanup (Booth's preset, Stage's mic cleanup), the
+  mode's **Output loudness** is the one master target (Booth's slider, Stage's look), and finishing keeps the finished
+  mix there. The leveler only evens out loud and quiet stretches; its target is internal, so it has no loudness knob.
 - **Audio finishing.** `AudioFinishing.finish(voice, project:)` runs after the voice chain: an optional leveler (a
   slow gain toward a short-term target), the music bed (looped with crossfades, faded, ducked under the voice by
   `Ducker` from voice activity with attack, release and hold), fades, a return to the voice chain's loudness, and a
@@ -219,10 +230,10 @@ caption style and source, the last export settings), read leniently so fields ad
 - **Handoff.** `Handoff.sendToBooth(job, state:)` renders an H.264 into the exports folder and opens it in Booth with
   lines drafted from the transcript (or a transcription of the mix).
 
-**Cutting Room hooks in by:** building an `ExportJob` with its compositor and passing it to
-`ExportButton(make: { ExportModel(state:formats:makeJob:) })`; calling `TranscriptEdit` + `Timeline.rippleDelete`
-for transcript cuts (and `TranscriptEditor` for the UI); `Captions.read/write` and `CaptionsSection` for captions;
-`FinishAudioSection` for music and levels; and `Handoff.sendToBooth` for voicing.
+**Every mode uses it the same way.** Booth, Stage and Cutting Room each build an `ExportJob` with their compositor
+for `ExportButton(make: { ExportModel(state:formats:makeJob:) })`, show `CaptionsSection` and `FinishAudioSection`,
+and voice through `Handoff.sendToBooth`. Stage and Cutting Room show `TranscriptEditor` and apply its cuts as one
+undoable step (`CuttingRoomModel.cutTranscript` / Stage's `applyCuts`, both through `Timeline.rippleDelete`).
 
 ### 5. Shared services (`Core/Services.swift`)
 
