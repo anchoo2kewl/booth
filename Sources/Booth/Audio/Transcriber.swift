@@ -80,7 +80,9 @@ enum Transcriber {
             }
             // -ojf adds each token's probability; the word's confidence is its least certain token.
             let probs = (seg["tokens"] as? [[String: Any]] ?? []).compactMap { t -> Double? in
-                guard let tx = t["text"] as? String, !tx.hasPrefix("[_") else { return nil }
+                // Special tokens and punctuation say nothing about whether the word itself was heard right.
+                guard let tx = t["text"] as? String, !tx.hasPrefix("[_"),
+                      !tx.trimmingCharacters(in: .whitespaces).allSatisfy({ $0.isPunctuation }) else { return nil }
                 return t["p"] as? Double
             }
             out.append(TimedWord(w: text, s: from / 1000, e: to / 1000, p: probs.min()))

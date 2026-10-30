@@ -8,6 +8,11 @@ import ImageIO
 // edit-by-transcript, leveler, ducking, export presets, GIF, burned captions). With a Booth project id (run it
 // against a copy via BOOTH_PROJECTS_DIR), also exports that project with its script burned in as captions.
 
+extension Blocking {
+    /// `run` for a closure that can't throw.
+    static func runUnthrowing<T>(_ f: @escaping () async -> T) -> T { (try? run { await f() })! }
+}
+
 enum FinishTests {
     nonisolated(unsafe) static var failed = false
     static func check(_ ok: Bool, _ what: String) { print((ok ? "PASS " : "FAIL ") + what); if !ok { failed = true } }
@@ -24,6 +29,7 @@ enum FinishTests {
         ducking()
         do {
             try exports(out)
+            try stageCuts(out)
             if a.count > 1 { try boothExport(a[1], out: out) }
         } catch {
             check(false, "exports: \(error.localizedDescription)")
@@ -351,12 +357,13 @@ enum FinishTests {
     }
 
     /// Mean absolute difference (0…1) between two movies' frames at `t`, over the bottom third.
-    static func regionDiff(_ a: URL, _ b: URL, at t: Double) throws -> Double {
-        func pixels(_ u: URL) throws -> (Int, Int, [UInt8]) {
+    static func regionDiff(_ a: URL, _ b: URL, at t: Double, bt: Double? = nil, whole: Bool = false) throws -> Double {
+        func pixels(_ u: URL, _ at: Double? = nil) throws -> (Int, Int, [UInt8]) {
+            let tt = at ?? t
             let cg = try Blocking.run { () -> CGImage in
                 let g = AVAssetImageGenerator(asset: AVURLAsset(url: u))
                 g.requestedTimeToleranceBefore = .zero; g.requestedTimeToleranceAfter = .zero
-                return try await g.image(at: CompositionBuilder.cm(t)).image
+                return try await g.image(at: CompositionBuilder.cm(tt)).image
             }
             let w = cg.width, h = cg.height
             var buf = [UInt8](repeating: 0, count: w * h * 4)
@@ -365,11 +372,12 @@ enum FinishTests {
             ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
             return (w, h, buf)
         }
-        let (w, h, x) = try pixels(a), (_, _, y) = try pixels(b)
+        let (w, h, x) = try pixels(a)
+        let (_, _, y) = try pixels(b, bt ?? t)
         guard x.count == y.count else { return 0 }
         // The share of pixels in the bottom third (the last rows of the bitmap) that clearly changed.
         var changed = 0, n = 0
-        for row in (h * 2 / 3)..<h {
+        for row in (whole ? 0 : h * 2 / 3)..<h {
             for col in 0..<w {
                 let i = (row * w + col) * 4
                 let d = (0..<3).map { abs(Int(x[i + $0]) - Int(y[i + $0])) }.max() ?? 0
@@ -378,6 +386,54 @@ enum FinishTests {
             }
         }
         return Double(changed) / Double(max(n, 1))
+    }
+
+    // MARK: Stage cuts
+
+    /// Cut a stretch of the test recording through the timeline (as editing the transcript does), export, and check
+    /// the result is shorter by exactly the cut and shows the right recording time on each side of it.
+    static func stageCuts(_ out: URL) throws {
+        let rec = out.appendingPathComponent("finish.boothrec")
+        var p = try StageProject.make(id: "cut-test", title: "Cut test", recording: rec)
+        let full = p.timeline.duration
+        // Words on the recording clock, three of them inside the cut.
+        let words = [TimedWord(w: "before", s: 1, e: 1.5), TimedWord(w: "gone", s: 3.2, e: 3.6), TimedWord(w: "also", s: 4.0, e: 4.4),
+                     TimedWord(w: "gone.", s: 4.5, e: 4.9), TimedWord(w: "after", s: 6, e: 6.5), TimedWord(w: "later.", s: 9, e: 9.4)]
+        Transcript.save(Transcript(words: words), to: &p)
+        let zoomsBefore = StageProject.zooms(p)
+        let cuts = TranscriptEdit.remove([1, 2, 3], from: words)
+        let ranges = p.timeline.timelineRanges(for: cuts, through: TrackRole.picture)
+        p.timeline.rippleDelete(ranges, except: [ZoomSegment.trackRole, LayoutSegment.trackRole])
+        let cutLen = cuts.reduce(0) { $0 + $1.length }
+        check(abs(p.timeline.duration - (full - cutLen)) < 1e-6 && StageProject.zooms(p) == zoomsBefore,
+              "Stage cut: timeline \(f(full)) → \(f(p.timeline.duration)) s (cut \(f(cutLen)) s: \(cuts.map { "\(f($0.start))–\(f($0.end))" })), zooms untouched")
+        let mapped = Transcript.of(p)!.timelineWords(p.timeline)
+        check(mapped.map(\.w) == ["before", "after", "later."] && abs(mapped[1].s - (6 - cutLen)) < 1e-6,
+              "transcript on the cut timeline: \(mapped.map { "\($0.w)@\(f($0.s))" })")
+
+        let comp = try StageCompositor.make(p)
+        let job = ExportJob(project: p, compositor: comp, naturalSize: comp.outputSize, naturalFPS: 30)
+        var s = ExportSettings(); s.format = .h264; s.height = 720; s.fps = 30
+        let cutURL = out.appendingPathComponent("cut.mp4")
+        try Blocking.run { try await ExportService.export(job, settings: s, to: cutURL) }
+        let r = try probe(cutURL)
+        check(abs(r.dur - p.timeline.duration) < 0.1, "cut export: \(f(r.dur)) s (want \(f(p.timeline.duration)))")
+
+        // The frame just after the cut shows the recording just after the cut.
+        var u = try StageProject.make(id: "uncut", title: "Uncut", recording: rec)
+        u.documents = p.documents
+        let ucomp = try StageCompositor.make(u)
+        let uncutURL = out.appendingPathComponent("uncut.mp4")
+        try Blocking.run { try await ExportService.export(ExportJob(project: u, compositor: ucomp, naturalSize: ucomp.outputSize, naturalFPS: 30), settings: s, to: uncutURL) }
+        let after = cuts[0].start + 0.6
+        let same = try regionDiff(cutURL, uncutURL, at: after, bt: after + cutLen, whole: true)
+        let other = try regionDiff(cutURL, uncutURL, at: after, bt: after, whole: true)
+        check(same < 0.02 && same < other, "after the cut, the picture matches the recording \(f(cutLen)) s later (\(f(same * 100, 2))% pixels differ vs \(f(other * 100, 2))% at the uncut time)")
+
+        // Lines for Booth come from the transcript, on the cut timeline.
+        let lines = Blocking.runUnthrowing { await Handoff.lines(for: job) }
+        check(lines.count >= 1 && lines.first?.text.hasPrefix("before") == true && !lines.contains { $0.text.contains("gone") },
+              "lines for Booth from the transcript: \(lines.map { "\(f($0.start))–\(f($0.finish)) \($0.text)" })")
     }
 
     // MARK: A Booth project
