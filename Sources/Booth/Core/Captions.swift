@@ -140,12 +140,17 @@ enum Captions {
         guard !words.isEmpty else { return [] }
         let joined = words.joined(separator: " ")
         if joined.count <= maxChars { return [joined] }
-        // Best two-line split: both lines fit and the longer one is as short as possible.
+        // Best two-line split: both lines fit, the longer one is as short as possible, a break after punctuation
+        // is preferred and one after a small word ("the", "a", "to") is avoided.
+        let weak: Set<String> = ["a", "an", "the", "to", "of", "and", "or", "but", "in", "on", "at", "for", "with", "your", "our", "my", "is", "it's"]
         var best: (Int, [String])?
         for k in 1..<words.count {
             let a = words[..<k].joined(separator: " "), b = words[k...].joined(separator: " ")
             guard a.count <= maxChars, b.count <= maxChars else { continue }
-            let score = max(a.count, b.count)
+            let last = words[k - 1]
+            var score = max(a.count, b.count)
+            if let ch = last.last, ",.;:!?".contains(ch) { score -= 8 }
+            if weak.contains(last.lowercased()) { score += 8 }
             if best == nil || score < best!.0 { best = (score, [a, b]) }
         }
         if let best { return best.1 }

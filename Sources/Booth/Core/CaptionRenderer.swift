@@ -68,34 +68,49 @@ enum CaptionRenderer {
     /// Draw one caption (all its lines, with the box) into an image whose origin is the block's bottom-left.
     static func draw(_ c: Caption, highlight: Int?, style s: CaptionStyle, size: CGSize) -> CGImage? {
         let k = min(size.width, size.height) / 1080
-        let fontSize = s.size * k
+        // Lines as wrapped for the style. A caption cut for longer lines than this style allows (made under other
+        // rules) gets wider lines at a smaller size rather than an extra line.
+        var maxChars = s.rules.maxCharsPerLine
+        var lines = Captions.wrap(c.text, maxChars: maxChars)
+        var shrink = 1.0
+        if lines.count > s.rules.maxLines {
+            maxChars = Int((Double(c.text.count) / Double(s.rules.maxLines)).rounded(.up)) + 6
+            lines = Captions.wrap(c.text, maxChars: maxChars)
+            shrink = max(0.55, Double(s.rules.maxCharsPerLine) / Double(maxChars))
+        }
+        let fontSize = s.size * k * shrink
         let font: NSFont = s.font == "System"
             ? NSFont.systemFont(ofSize: fontSize, weight: NSFont.Weight(rawValue: s.weight))
             : (NSFont(name: s.font, size: fontSize) ?? NSFont.systemFont(ofSize: fontSize, weight: .semibold))
-        // Lines as wrapped for the style, with each word's index in the caption so the highlight lands right.
-        let maxChars = s.rules.maxCharsPerLine
-        let lines = Captions.wrap(c.text, maxChars: maxChars)
-        var wordIdx = 0
-        var ctLines: [CTLine] = []
         let base = NSColor(cgColor: .hex(s.color)) ?? .white
         let hiColor = NSColor(cgColor: .hex(s.highlightColor)) ?? .yellow
+        // Each line twice when outlined: a stroke-only pass underneath, then the fill (CoreText strokes on the glyph
+        // edge, so stroking the fill itself would eat into the letters).
+        var fills: [CTLine] = [], strokes: [CTLine] = []
+        var wordIdx = 0
+        let strokeW = s.outline * k * shrink
         for line in lines {
-            let str = NSMutableAttributedString()
+            let fill = NSMutableAttributedString(), stroke = NSMutableAttributedString()
             for (j, w) in line.split(separator: " ").enumerated() {
-                if j > 0 { str.append(NSAttributedString(string: " ", attributes: [.font: font, .foregroundColor: base])) }
-                var attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: wordIdx == highlight ? hiColor : base]
-                if s.outline > 0 { attrs[.strokeWidth] = -s.outline * k / fontSize * 100; attrs[.strokeColor] = NSColor.black }
-                str.append(NSAttributedString(string: String(w), attributes: attrs))
+                let piece = (j > 0 ? " " : "") + w
+                // The outline grows each glyph by its width, so letters and spaces get that much more room.
+                let kern = strokeW * 0.9
+                fill.append(NSAttributedString(string: piece, attributes: [.font: font, .kern: kern,
+                                                                           .foregroundColor: wordIdx == highlight ? hiColor : base]))
+                stroke.append(NSAttributedString(string: piece, attributes: [.font: font, .kern: kern, .foregroundColor: NSColor.clear,
+                                                                             .strokeColor: NSColor.black,
+                                                                             .strokeWidth: strokeW * 2 / fontSize * 100]))
                 wordIdx += 1
             }
-            ctLines.append(CTLineCreateWithAttributedString(str))
+            fills.append(CTLineCreateWithAttributedString(fill))
+            strokes.append(CTLineCreateWithAttributedString(stroke))
         }
         let ascent = font.ascender, descent = -font.descender, leading = fontSize * 0.18
         let lineH = ascent + descent + leading
-        let widths = ctLines.map { CTLineGetTypographicBounds($0, nil, nil, nil) }
-        let padX = s.box ? fontSize * 0.55 : fontSize * 0.2, padY = s.box ? fontSize * 0.3 : fontSize * 0.2
+        let widths = fills.map { CTLineGetTypographicBounds($0, nil, nil, nil) }
+        let padX = s.box ? fontSize * 0.55 : fontSize * 0.2 + strokeW, padY = s.box ? fontSize * 0.3 : fontSize * 0.2 + strokeW
         let w = (widths.max() ?? 0) + 2 * padX
-        let h = lineH * CGFloat(ctLines.count) - leading + 2 * padY
+        let h = lineH * CGFloat(fills.count) - leading + 2 * padY
         let W = Int(w.rounded(.up)) + 4, H = Int(h.rounded(.up)) + 4
         guard W > 4, H > 4, let ctx = CGContext(data: nil, width: W, height: H, bitsPerComponent: 8, bytesPerRow: 0,
                                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
@@ -108,13 +123,18 @@ enum CaptionRenderer {
             ctx.addPath(CGPath(roundedRect: rect, cornerWidth: min(r, h / 2), cornerHeight: min(r, h / 2), transform: nil))
             ctx.fillPath()
         }
-        if s.shadow { ctx.setShadow(offset: CGSize(width: 0, height: -2 * k), blur: 8 * k, color: CGColor(gray: 0, alpha: 0.75)) }
-        for (i, line) in ctLines.enumerated() {
-            // Top line first.
-            let baseline = h - padY - ascent - CGFloat(i) * lineH
-            ctx.textPosition = CGPoint(x: (w - widths[i]) / 2, y: baseline)
-            CTLineDraw(line, ctx)
+        ctx.setLineJoin(.round)
+        func baseline(_ i: Int) -> CGPoint {
+            CGPoint(x: (w - widths[i]) / 2, y: h - padY - ascent - CGFloat(i) * lineH)
         }
+        if s.shadow {
+            ctx.saveGState()
+            ctx.setShadow(offset: CGSize(width: 0, height: -3 * k), blur: 10 * k, color: CGColor(gray: 0, alpha: 0.8))
+            for i in fills.indices { ctx.textPosition = baseline(i); CTLineDraw(strokeW > 0 ? strokes[i] : fills[i], ctx) }
+            ctx.restoreGState()
+        }
+        if strokeW > 0 { for i in strokes.indices { ctx.textPosition = baseline(i); CTLineDraw(strokes[i], ctx) } }
+        for i in fills.indices { ctx.textPosition = baseline(i); CTLineDraw(fills[i], ctx) }
         return ctx.makeImage()
     }
 

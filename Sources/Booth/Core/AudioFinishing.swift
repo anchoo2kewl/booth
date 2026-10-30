@@ -236,6 +236,8 @@ enum AudioFinishing {
     /// The finished soundtrack: `voice` levelled, music mixed in under it (ducked), fades, and a peak guard.
     static func finish(voice: AudioBuffer, music: [Float]?, settings s: FinishSettings) throws -> AudioBuffer {
         var v = voice
+        // The voice chain has already set the loudness; finishing keeps it there.
+        let target = Loudness.integrated(voice.samples, fs: voice.sampleRate)
         if s.leveler.enabled { v = try LevelerEffect(settings: s.leveler).process(v) }
         var out = v.samples
         if let music, !music.isEmpty {
@@ -244,6 +246,10 @@ enum AudioFinishing {
             FadeEffect.apply(&m, fs: v.sampleRate, fadeIn: s.music.fadeIn, fadeOut: s.music.fadeOut)
             m = Ducker.duck(music: m, voice: v.samples, fs: v.sampleRate, s: s.music.duck)
             for i in out.indices { out[i] += m[i] }
+        }
+        if target.isFinite {
+            let now = Loudness.integrated(out, fs: v.sampleRate)
+            if now.isFinite { DSP.applyGain(&out, db: max(-12, min(12, target - now))) }
         }
         FadeEffect.apply(&out, fs: v.sampleRate, fadeIn: s.fadeIn, fadeOut: s.fadeOut)
         if DSP.truePeakDb(out) > -1 { DSP.limit(&out, fs: v.sampleRate, ceilingDb: -1, lookaheadMs: 5, releaseMs: 80) }
