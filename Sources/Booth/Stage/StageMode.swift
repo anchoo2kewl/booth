@@ -8,7 +8,8 @@ struct StageMode: BoothMode {
     let systemImage = "record.circle"
 
     func makeView(_ state: AppState) -> AnyView {
-        AnyView(ComingNextView(title: "Stage", systemImage: systemImage,
-                               summary: "Record your screen, camera and mic, then polish it: smooth cursor, zoom on clicks, a framed background. Coming next."))
+        // Polish hook: a project with a recording opens in the Polish view; otherwise the recorder (fallback) shows.
+        AnyView(StagePolishHost(state: state, fallback: ComingNextView(title: "Stage", systemImage: systemImage,
+                               summary: "Record your screen, camera and mic, then polish it: smooth cursor, zoom on clicks, a framed background. Coming next.")))
     }
 }

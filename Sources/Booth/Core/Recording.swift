@@ -22,6 +22,10 @@ struct RecordingManifest: Codable, Hashable {
         var hostTimeStart: UInt64?
         var fps: Double?
         var device: String?
+        /// Seconds on the recording clock where the stream starts (= hostTimeStart − hostTimeZero), when given.
+        var start: Double?
+        /// Seconds of the stream after pauses are cut, when given.
+        var duration: Double?
     }
     struct Marker: Codable, Hashable { var t: Double; var label: String? }
 
@@ -36,6 +40,7 @@ struct RecordingManifest: Codable, Hashable {
 
     /// Seconds on the recording clock at which a stream's first sample plays (negative = before the first screen frame).
     func start(of stream: String) -> Double {
+        if let s = streams[stream]?.start { return s }
         guard let h = streams[stream]?.hostTimeStart else { return 0 }
         return (Double(h) - Double(clock.hostTimeZero)) / 1e9
     }

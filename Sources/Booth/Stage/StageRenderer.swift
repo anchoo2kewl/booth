@@ -214,10 +214,11 @@ final class StageRenderer: @unchecked Sendable {
             lock.unlock()
             if let c = cached { return scaled(c, to: height, from: 256) }
             if let img = scene.doc.cursorImage(id) {
+                // Size and hotspot are in pixels of the PNG, which is drawn at 2× the cursor's point size.
                 let sz = CGSize(width: info.size?.first ?? Double(img.width), height: info.size?.last ?? Double(img.height))
                 let hs = CGPoint(x: info.hotspot?.first ?? 0, y: info.hotspot?.last ?? 0)
-                // Recorded cursors are drawn on a 32-unit grid like ours: treat the recorded height as 32 units * 0.75.
-                let s = CursorArt.sprite(recorded: img, hotspot: hs, recordedSize: sz, height: 256 * sz.height / 32 * 0.75)
+                // On our grid 32 units are 24 points; this cursor is sz.height / 2 points tall.
+                let s = CursorArt.sprite(recorded: img, hotspot: hs, recordedSize: sz, height: 256 * (sz.height / 2) / 24)
                 lock.lock(); recordedCursors[id] = s; lock.unlock()
                 return scaled(s, to: height, from: 256)
             }
