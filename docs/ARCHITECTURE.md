@@ -152,6 +152,38 @@ exported, in any order:
   the camera. **StageCompositor** plugs that into `CompositionBuilder`, so preview and export are the same code;
   its audio is the mic through the look's voice preset plus system audio.
 
+### Editing (`Core/TimelineEdit.swift`, `Core/Transitions.swift`, `Core/Overlays.swift`, `CuttingRoom/`)
+
+- **TimelineEdit** holds every edit as a pure function of a `Timeline`: split, trim (with or without ripple), delete and
+  ripple delete, remove a range, close gaps, move with snapping (clip edges, markers, the playhead), speed
+  (0.25–4×), freeze frame and extend frame, markers, enable/disable, separate audio. `AppState.updateTimeline` makes
+  each one an undo step (`coalescing:` folds a dragged slider into one step).
+- **Links.** Clips with the same `link` are edited together. A recording's screen, camera, mic and system audio share
+  one, so splitting or speeding the picture does the same to its sound; pieces of a split keep a shared derived link.
+- **Ripple** shifts what follows on the edited tracks, their linked tracks, and every text, overlay and timeline-clock
+  effect track, so captions and callouts stay on their content. Locked tracks are never touched.
+- **Recording time.** A track with `clock == Track.sourceClock` holds times in seconds of the recording, not the
+  timeline. Stage's zoom and layout segments live there, so they ride along with every cut and speed change. `TimeMap`
+  (built from the picture track) converts both ways: `source(at:)`, `timeline(_:)` (every place a source moment
+  plays, none if it was cut) and `ranges(source:_:)` (how a segment shows on the timeline). StageCompositor renders at
+  recording time, so cursor, clicks and zooms stay on the frames they belong to. `StageProject.migrate` flags older
+  projects' segment tracks (their times were already recording times) and links their streams.
+- **Speed and freeze.** Video speed is `scaleTimeRange` in the composition; audio speed is time-stretched with its
+  pitch kept (`TimeStretch`, AVAudioUnitTimePitch run offline), and previews set `audioTimePitchAlgorithm`. A frozen
+  frame is a clip with `speed == Clip.freezeSpeed`: one source frame held; linked sound is silent under it.
+- **Transitions** (dissolve, fade through black, slide, zoom) are stored on the incoming clip (`params.transition`).
+  A track with transitions is laid on two composition tracks (A/B), each clip reaching past the cut by up to half the
+  transition where its source has frames to spare, and the custom compositor mixes both frames.
+- **Annotations** are clips on overlay tracks with an `Annotation` in `params.annotation`: text, arrow, box,
+  highlight, blur, pixelate, and the cursor effects keystrokes, spotlight and magnifier. Position and opacity are
+  `Param`s on the clip's clock (keyframable), with fade/scale/slide in and out. `Compositor.renderOverlays` draws them
+  after the picture; StageCompositor passes the cursor's place on the output and recent keys from the events.
+  Overlapping annotations go on separate tracks (`Overlays.freeTrackRole`).
+- **Cutting Room** is the UI over all of it: the preview (Stage's compositor for recordings, the standard one
+  otherwise; annotation and segment edits re-render without rebuilding the player), a timeline with filmstrips and
+  waveforms (`MediaPreviews`), track mute/hide/lock, and an inspector per selection. Single keys (S, J/K/L, I/O, M,
+  X, ⌫, ⇧⌫, ←/→, =/−) work while the timeline has focus, through a key-catching view, so they never reach a text field.
+
 
 ### 5. Shared services (`Core/Services.swift`)
 
@@ -230,3 +262,8 @@ Run `scripts/build.sh release`, then:
   auto-zoom rules, cursor smoothing and hiding, frame determinism, zoom edges, layouts, and an export's duration, frame
   rate and size, and writes snapshot PNGs. `Booth render-frame <boothrec> <t> <out.png> [look]` and
   `Booth render-test <boothrec> <out> [look] [height] [fps] [h264|hevc|prores]` render single frames and exports.
+- **`Booth cut-test <out-dir>`** edits a synthetic recording (split, ripple delete, 2×, freeze, annotations, a move
+  with snapping, a dissolve) and checks lengths, that clicks, cursor and zooms stay on their frames, that undo
+  restores the project byte for byte, the frame at a click against the unedited recording, blur, an export, and
+  that 2× audio keeps its pitch. It writes snapshot PNGs and the edited project;
+  `Booth render-cutting-room <project.json> <out.png> [clip id] [px/s]` draws the timeline and inspector for it.

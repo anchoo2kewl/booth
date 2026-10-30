@@ -132,15 +132,19 @@ enum CutTest {
             anns.append((Annotation(kind: .spotlight, frame: Rect(x: 0, y: 0, w: 0, h: 0)), expected + 1 - 0.5, expected + 1 + 1))
             anns.append((Annotation(kind: .magnifier, frame: Rect(x: 0, y: 0, w: 0, h: 0)), expected + 1 + 1, min(L, expected + 1 + 3)))
             edit("Add annotations") { tl in
-                tl.withTrack(role: Overlays.trackRole, kind: .overlay, name: "Annotations") { tr in
-                    for (k, (a, s, e)) in anns.enumerated() { tr.clips.append(a.clip(id: "ann-\(k)", start: s, end: e)) }
+                for (k, (a, s, e)) in anns.enumerated() {
+                    let role = Overlays.freeTrackRole(tl, start: s, end: e)
+                    tl.withTrack(role: role, kind: .overlay, name: role) { $0.clips.append(a.clip(id: "ann-\(k)", start: s, end: e)) }
                 }
             }
+            let overlayTracks = p.timeline.tracks(.overlay).count
+            check(overlayTracks >= 3, "overlapping annotations spread over \(overlayTracks) annotation tracks")
+            func clipStart(_ id: String) -> Double { TimelineEdit.find(p.timeline, id).map { p.timeline.tracks[$0.track].clips[$0.clip].start } ?? -1 }
             let box = "ann-2"
-            let boxStart = p.timeline.track(role: Overlays.trackRole)!.clips.first { $0.id == box }!.start
+            let boxStart = clipStart(box)
             let snapped = TimelineEdit.snap(boxStart + 1.75, targets: TimelineEdit.snapTargets(p.timeline, excluding: [box]), tolerance: 0.1)
             edit("Move") { TimelineEdit.move(&$0, [box], by: snapped - boxStart) }
-            let movedStart = p.timeline.track(role: Overlays.trackRole)!.clips.first { $0.id == box }!.start
+            let movedStart = clipStart(box)
             check(abs(movedStart - 2) < 1e-6, String(format: "box dragged to 1.95 s snaps to the clip edge at 2 s (%.3f)", movedStart))
             // Dissolve into the piece after the freeze.
             edit("Transition") { tl in
@@ -171,7 +175,7 @@ enum CutTest {
             check(paths.count == times.count, "snapshots: \(paths.map(\.lastPathComponent).joined(separator: ", "))")
             // The blur box really blurs: compare it against the same frame without annotations.
             var bare = p
-            bare.timeline.tracks.removeAll { $0.role == Overlays.trackRole }
+            bare.timeline.tracks.removeAll { $0.kind == .overlay }
             let a1 = try frame(p, compositor: c, at: 0.9), a0 = try frame(bare, compositor: try StageCompositor.make(bare), at: 0.9)
             let blurRegion = CGRect(x: 0.55, y: 0.2, width: 0.2, height: 0.08)
             let d = meanDiff(a1, a0, region: blurRegion), dOut = meanDiff(a1, a0, region: CGRect(x: 0.8, y: 0.6, width: 0.15, height: 0.15))

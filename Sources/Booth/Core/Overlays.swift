@@ -125,6 +125,17 @@ struct CursorContext {
 enum Overlays {
     static let trackRole = "annotations"
 
+    /// An annotation track free over `start…end` (annotations, annotations-2, …), so overlapping callouts each get a
+    /// lane of their own. Later tracks draw on top.
+    static func freeTrackRole(_ tl: Timeline, start: Double, end: Double) -> String {
+        for k in 1...50 {
+            let role = k == 1 ? trackRole : "\(trackRole)-\(k)"
+            guard let t = tl.track(role: role) else { return role }
+            if !t.isLocked, !t.clips.contains(where: { $0.start < end && start < $0.end }) { return role }
+        }
+        return trackRole
+    }
+
     /// Draw every enabled annotation active at `time` over `image`, bottom track first.
     static func render(over image: CIImage, project: Project, time: TimelineTime, size: CGSize, cursor: CursorContext?) -> CIImage {
         var out = image
