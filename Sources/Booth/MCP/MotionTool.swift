@@ -9,16 +9,23 @@ struct SendableBox<T>: @unchecked Sendable { let value: T; init(_ v: T) { value 
 // reading stdin and WebKit needs it.
 extension MCPServer {
     static let motionTool = tool("motion", """
-        Board motion documents (.boothmotion). action outline (canvas, elements id/type/text/box/anims, beats, shots) | \
-        ops{ops:[set{id,props} add{element,after} remove{id} animate{animation:{target,preset,start,duration,params}} \
-        key{id,prop,t,value,ease} unanimate{id} morph{id,to,start,duration} shot{shot:{id,start,duration,move,ease,to|frame}} unshot{id} \
-        beat{beat} canvas{props} sprite_from_drawing{drawing,id,x,y,w,h,layer,start} sprite_create{spec:{elements|nodes},title,id,x,y,w,start}]} \
+        Board motion documents (.boothmotion). action outline (canvas, elements id/type/[x,y,w,h]/text/anims, beats, shots) | \
+        detail{id} (one element's props, presets and keys; or a shot or beat) | ops{ops:[…]} (one undo step for undo, all or nothing; \
+        the open editor shows them live). Elements: add{element:{id,type,props,parent,layer:screen},after,enter:FadeIn,at} \
+        set{id,props,name,parent,layer,at} move{id|ids,x,y|dx,dy,at} resize{id,w,h|by,keep_aspect,x,y,at} remove{id} \
+        duplicate{id,new_id,dx,dy} group{ids,id,name} ungroup{id} z{id,to:front|back|forward|backward|n,above,below} \
+        lock{id|ids,on} hide{id|ids,on}. at:t is auto-key (keyed props become keys at t once the element has keys at or before t). \
+        Animation: animate{animation:{id,target,preset,start,duration,ease,params}} edit_anim{id,start,duration,ease,params} \
+        unanimate{id} key{id,prop,t,value,ease} edit_key{id,prop,t,to,value,ease} unkey{id,prop,t} ease{ease,anim|shot|id+t+prop} \
+        morph{id,to,start,duration}. Camera: shot{shot:{id,start,duration,move,ease,to:{cx,cy,zoom,roll,tiltX,tiltY}|frame:{ids,padding}}} \
+        unshot{id}. beat{beat:{id,start,finish,line,vo}} unbeat{id} canvas|theme|meta{props}. Sprites: \
+        sprite_from_drawing{drawing,id,x,y,w,h,layer,start} sprite_create{spec:{elements|nodes},title,id,x,y,w,start}. \
         (types text shape path sprite group code{code,lang} math{tex} axes{w,h,xRange,yRange} graph{fn,parent:axes}; presets Write Create \
-        FadeIn Transform{to} Indicate Circumscribe focus{lines} trace pop-in draw-on … see docs/MOTION.md) \
-        one undo step (undo), all or nothing; see it with look | refresh (re-export changed go-draw sprites) | render (picture, \
-        background) | attach{bundle} (to this project; keeps its video) | open{bundle,title} | new{diagram|spec,lines,title} | \
-        redirect | diagrams.
-        """, ["action": S, "project": S, "ops": A, "diagram": S, "spec": O, "lines": A, "title": S, "bundle": S], required: ["action"])
+        FadeIn Transform{to} Indicate Circumscribe focus{lines} trace pop-in draw-on … see docs/MOTION.md; keyable x y rotation scale \
+        scaleX scaleY rotateY opacity draw blur dotT) | refresh (re-export changed go-draw sprites) | render (picture, background) | \
+        attach{bundle} (keeps its video) | open{bundle,title} | new{diagram|spec,lines,title} | redirect | diagrams. \
+        Editor state (selection, playhead, camera view, auto-key, timeline zoom): app action board.
+        """, ["action": S, "project": S, "ops": A, "id": S, "diagram": S, "spec": O, "lines": A, "title": S, "bundle": S], required: ["action"])
 
     static func motion(_ a: [String: Any]) throws -> Reply {
         let action = a["action"] as? String ?? ""
@@ -36,6 +43,10 @@ extension MCPServer {
             let p = try project()
             let d = try MotionDocument.load(try bundle(p))
             return .text(cap(outlineText(d, project: p)))
+        case "detail":
+            let p = try project()
+            guard let id = a["id"] as? String else { throw ToolError(message: "detail needs id") }
+            return .text(cap(try detailText(try MotionDocument.load(try bundle(p)), id)))
         case "ops":
             let p = try project()
             guard let ops = a["ops"] as? [[String: Any]], !ops.isEmpty else { throw ToolError(message: "ops: [{op, …}] required") }
@@ -53,6 +64,7 @@ extension MCPServer {
             if MotionDocument.needsV2(plain), try d.upgradePlayer() { notes.append("player updated (features 2)") }
             try d.save()
             try EditHistory.record(before: before, p, scene: true)
+            nudgeEditor(p)
             return .text((notes + log).joined(separator: " · ") + " · \(d.elements.count) elements · picture stale (render when done)")
         case "refresh":
             let p = try project()
@@ -107,7 +119,7 @@ extension MCPServer {
             if let t = a["title"] as? String { args.append(t) }
             return .text(try runBooth(args, timeout: 1800).trimmingCharacters(in: .whitespacesAndNewlines))
         default:
-            throw ToolError(message: "action: outline | ops | refresh | render | attach | open | new | redirect | diagrams")
+            throw ToolError(message: "action: outline | detail | ops | refresh | render | attach | open | new | redirect | diagrams")
         }
     }
 
@@ -124,6 +136,8 @@ extension MCPServer {
             var s = String(repeating: "  ", count: depth) + "\(r["id"] ?? "") \(r["type"] ?? "")"
             if let b = r["box"] as? [Int] { s += " [\(b.map(String.init).joined(separator: ","))]" }
             if r["screen"] as? Bool == true { s += " screen" }
+            if r["locked"] as? Bool == true { s += " locked" }
+            if r["hidden"] as? Bool == true { s += " hidden" }
             if let t = r["text"] as? String { s += " \"\(t)\"" } else if let a = r["asset"] as? String { s += " ←\(a)" }
             if let a = r["anim"] as? [String], !a.isEmpty { s += " · " + (NSOrderedSet(array: a).array as? [String] ?? a).joined(separator: ",") }
             out.append(s)
@@ -140,6 +154,46 @@ extension MCPServer {
         }
         if !d.shots.isEmpty {
             out.append("shots: " + d.shots.map { "\($0["id"] ?? "") \($0["move"] ?? "") @\(n($0["start"]))+\(n($0["duration"]))" }.joined(separator: ", "))
+        }
+        return out.joined(separator: "\n")
+    }
+
+    /// Tell an open Board editor the scene changed (it also notices within a second on its own).
+    static func nudgeEditor(_ p: Project) {
+        guard ControlClient.isListening else { return }
+        _ = try? ControlClient.send(["action": "board_reload", "project": p.id], timeout: 3)
+    }
+
+    /// One element (props, presets, keys), shot or beat, compactly.
+    static func detailText(_ d: MotionDocument, _ id: String) throws -> String {
+        if let s = d.shots.first(where: { $0["id"] as? String == id }) { return "shot " + compactJSON(tidy(s)) }
+        if let b = d.beats.first(where: { $0["id"] as? String == id }) { return "beat " + compactJSON(tidy(b)) }
+        guard let e = d.element(id) else { throw ToolError(message: "no element, shot or beat '\(id)'") }
+        var head = "\(id) \(e["type"] ?? "")"
+        if let n = e["name"] as? String { head += " \"\(n)\"" }
+        if let par = e["parent"] as? String { head += " in \(par)" }
+        if let l = e["layer"] as? String { head += " layer \(l)" }
+        if d.isLocked(id) { head += " locked" }
+        if d.isHidden(id) { head += " hidden" }
+        let kids = d.elements.filter { $0["parent"] as? String == id }.compactMap { $0["id"] as? String }
+        var out = [head, "props " + compactJSON(tidy(e["props"] ?? [String: Any]()))]
+        if !kids.isEmpty { out.append("children " + kids.prefix(30).joined(separator: ",") + (kids.count > 30 ? " … \(kids.count - 30) more" : "")) }
+        for a in d.animations where a["target"] as? String == id {
+            let aid = a["id"] as? String ?? ""
+            if let pr = a["preset"] as? String {
+                var s = "\(aid) \(pr) @\(f(num(a["start"]) ?? 0))+\(f(num(a["duration"]) ?? 0.6))"
+                if let e = a["ease"] as? String { s += " \(e)" }
+                if let q = a["params"] { s += " " + compactJSON(tidy(q)) }
+                out.append(s)
+            }
+            if let tracks = a["tracks"] as? [String: Any] {
+                let parts = tracks.keys.sorted().map { k in
+                    k + ": " + (tracks[k] as? [[Any]] ?? []).map { key in
+                        "\(f(num(key.first) ?? 0))=\(key.count > 1 ? (num(key[1]).map(f) ?? "\(key[1])") : "?")" + (key.count > 2 ? " \(key[2])" : "")
+                    }.joined(separator: " | ")
+                }
+                out.append("\(aid) keys " + parts.joined(separator: "; "))
+            }
         }
         return out.joined(separator: "\n")
     }

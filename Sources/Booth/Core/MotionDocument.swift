@@ -85,6 +85,8 @@ struct MotionDocument {
             let box = ["x", "y", "w", "h"].compactMap { (p[$0] as? Double).map { Int($0.rounded()) } }
             if box.count == 4 { r["box"] = box }
             if let l = e["layer"] as? String, l == "screen" { r["screen"] = true }
+            if e["locked"] as? Bool == true { r["locked"] = true }
+            if p["visible"] as? Bool == false { r["hidden"] = true }
             if let a = animsByTarget[e["id"] as? String ?? ""] {
                 r["anim"] = a.compactMap { ($0["preset"] as? String) ?? (($0["tracks"] as? [String: Any]).map { "keys:" + $0.keys.sorted().joined(separator: ",") }) }
             }
@@ -107,8 +109,8 @@ struct MotionDocument {
 
     // MARK: Editing
 
-    private mutating func setElements(_ e: [[String: Any]]) { scene["elements"] = e }
-    private mutating func setAnimations(_ a: [[String: Any]]) { scene["animations"] = a }
+    mutating func setElements(_ e: [[String: Any]]) { scene["elements"] = e }
+    mutating func setAnimations(_ a: [[String: Any]]) { scene["animations"] = a }
 
     /// Apply ops in order; all or nothing. Returns a short line per op.
     mutating func apply(_ ops: [[String: Any]]) throws -> [String] {
@@ -119,7 +121,7 @@ struct MotionDocument {
         return log
     }
 
-    private static func merge(_ a: [String: Any], _ b: [String: Any]) -> [String: Any] {
+    static func merge(_ a: [String: Any], _ b: [String: Any]) -> [String: Any] {
         var out = a
         for (k, v) in b {
             if v is NSNull { out[k] = nil }
@@ -129,8 +131,10 @@ struct MotionDocument {
         return out
     }
 
-    private mutating func apply(_ op: [String: Any]) throws -> String {
+    mutating func apply(_ op: [String: Any]) throws -> String {
         guard let kind = op["op"] as? String else { throw MotionError.bad("op without \"op\"") }
+        // With `at` (auto-key), keyed props become keyframes at that time.
+        if ["set", "move", "resize"].contains(kind), op["at"] != nil { return try applyAtTime(op) }
         switch kind {
         case "set":
             guard let id = op["id"] as? String, let props0 = op["props"] as? [String: Any] else { throw MotionError.bad("set needs id and props") }
@@ -145,7 +149,7 @@ struct MotionDocument {
                 props["text"] = nil
             }
             els[i]["props"] = Self.merge(els[i]["props"] as? [String: Any] ?? [:], props)
-            for key in ["name", "parent", "layer"] where op[key] != nil { els[i][key] = op[key] is NSNull ? nil : op[key] }
+            for key in ["name", "parent", "layer", "locked"] where op[key] != nil { els[i][key] = op[key] is NSNull ? nil : op[key] }
             setElements(els)
             return "set \(id) \(props.keys.sorted().joined(separator: ","))"
         case "add":
@@ -155,6 +159,11 @@ struct MotionDocument {
             var els = elements
             if let after = op["after"] as? String, let i = els.firstIndex(where: { $0["id"] as? String == after }) { els.insert(e, at: i + 1) } else { els.append(e) }
             setElements(els)
+            if let enter = op["enter"] as? String, !enter.isEmpty {
+                _ = try apply(["op": "animate", "animation": ["id": "a-\(id)-enter", "target": id, "preset": enter,
+                                                             "start": Self.num(op["at"]) ?? 0, "duration": Self.num(op["duration"]) ?? 0.6]])
+                return "added \(id) (\(enter))"
+            }
             return "added \(id)"
         case "remove":
             guard let id = op["id"] as? String else { throw MotionError.bad("remove needs id") }
@@ -172,23 +181,11 @@ struct MotionDocument {
             setAnimations(anims)
             return "animated \(target) (\(a["preset"] as? String ?? "tracks"))"
         case "key":
-            guard let id = op["id"] as? String, let prop = op["prop"] as? String, let t = op["t"] as? Double, let value = op["value"] else {
+            guard let id = op["id"] as? String, let prop = op["prop"] as? String, let t = Self.num(op["t"]), let value = op["value"] else {
                 throw MotionError.bad("key needs id, prop, t, value")
             }
             guard element(id) != nil else { throw MotionError.notFound(id) }
-            var anims = animations
-            let aid = "k-\(id)"
-            var a = anims.first { $0["id"] as? String == aid } ?? ["id": aid, "target": id, "tracks": [String: Any]()]
-            var tracks = a["tracks"] as? [String: Any] ?? [:]
-            var keys = (tracks[prop] as? [[Any]] ?? []).filter { abs(($0.first as? Double ?? -1) - t) > 1e-6 }
-            var k: [Any] = [t, value]
-            if let e = op["ease"] as? String { k.append(e) }
-            keys.append(k)
-            keys.sort { ($0.first as? Double ?? 0) < ($1.first as? Double ?? 0) }
-            tracks[prop] = keys
-            a["tracks"] = tracks
-            if let i = anims.firstIndex(where: { $0["id"] as? String == aid }) { anims[i] = a } else { anims.append(a) }
-            setAnimations(anims)
+            setKey(id, prop, t, value, ease: op["ease"] as? String)
             return "key \(id).\(prop) @\(t)"
         case "morph":
             // A Transform to a next state: code, TeX, a graph's f(x) or a path's d.
@@ -213,7 +210,18 @@ struct MotionDocument {
             var list = shots
             if kind == "shot" {
                 guard let s = op["shot"] as? [String: Any], let id = s["id"] as? String else { throw MotionError.bad("shot needs {id, start, duration, to|frame}") }
-                if let i = list.firstIndex(where: { $0["id"] as? String == id }) { list[i] = Self.merge(list[i], s) } else { list.append(s) }
+                if let i = list.firstIndex(where: { $0["id"] as? String == id }) {
+                    // Framing given as a target replaces framing by elements (and the other way round).
+                    var s = s
+                    let place = ["cx", "cy", "zoom"]
+                    if let to = s["to"] as? [String: Any], place.contains(where: { to[$0] != nil }), s["frame"] == nil, list[i]["frame"] != nil { s["frame"] = NSNull() }
+                    if s["frame"] is [String: Any], let to = list[i]["to"] as? [String: Any], place.contains(where: { to[$0] != nil }) {
+                        var t = s["to"] as? [String: Any] ?? [:]
+                        for k in place where t[k] == nil { t[k] = NSNull() }
+                        s["to"] = t
+                    }
+                    list[i] = Self.merge(list[i], s)
+                } else { list.append(s) }
             } else {
                 guard let id = op["id"] as? String, list.contains(where: { $0["id"] as? String == id }) else { throw MotionError.notFound(op["id"] as? String ?? "") }
                 list.removeAll { $0["id"] as? String == id }
@@ -234,7 +242,7 @@ struct MotionDocument {
             scene[kind] = Self.merge(scene[kind] as? [String: Any] ?? [:], props)
             return "\(kind) \(props.keys.sorted().joined(separator: ","))"
         default:
-            throw MotionError.bad("unknown op '\(kind)'")
+            return try applyEdit(kind, op)
         }
     }
 
