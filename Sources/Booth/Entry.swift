@@ -12,6 +12,8 @@ enum Entry {
             process(Array(args.dropFirst()))
         } else if args.first == "selftest" {
             selftest(Array(args.dropFirst()))
+        } else if args.first == "save-merge-test" {
+            SaveMergeTests.run()
         } else if args.first == "finish-test" {
             FinishTests.run(Array(args.dropFirst()))
         } else if args.first == "events-test" {

@@ -205,8 +205,7 @@ final class AppState: ObservableObject {
         guard recording == nil else { return }
         Task {
             do {
-                let p = try await ProjectStore.open(script: script)
-                try ProjectStore.save(p)
+                let p = try ProjectStore.save(try await ProjectStore.open(script: script))
                 show(p)
                 refreshProjects()
                 loadReferenceIfNeeded()
@@ -220,7 +219,7 @@ final class AppState: ObservableObject {
     func openProject(_ id: String) {
         guard recording == nil, id != project?.id else { return }
         guard var p = ProjectStore.load(id) else { message = "Couldn't read project \(id)"; refreshProjects(); return }
-        if (try? ProjectStore.refresh(&p)) == true { try? ProjectStore.save(p) }
+        if (try? ProjectStore.refresh(&p)) == true, let q = try? ProjectStore.save(p) { p = q }
         show(p)
         loadReferenceIfNeeded()
     }
@@ -289,7 +288,12 @@ final class AppState: ObservableObject {
         recomputeFit()
         let write = { [weak self] in
             do {
-                try ProjectStore.save(p)
+                let written = try ProjectStore.save(p)
+                // The save may have merged in an edit made elsewhere (MCP, another process): show it here too.
+                if let self, self.project?.id == written.id, written.timeline != p.timeline || written.lines != p.lines {
+                    self.project = written
+                    self.recomputeFit()
+                }
                 self?.seenStamp = ProjectStore.modified(p.id)
             } catch {
                 self?.message = error.localizedDescription

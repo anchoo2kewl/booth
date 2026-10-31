@@ -52,3 +52,50 @@ enum JSONValue: Codable, Hashable {
         self = try JSONDecoder().decode(JSONValue.self, from: JSONSerialization.data(withJSONObject: obj, options: [.fragmentsAllowed]))
     }
 }
+
+extension JSONValue {
+    /// Three-way merge: `mine` and `theirs` were both made from `base`. A value only one side changed keeps that
+    /// change; a value both changed differently takes `mine`. Objects merge key by key. Arrays whose elements are
+    /// objects carrying an "id" (else "n") merge element by element: `mine`'s order, then elements only `theirs`
+    /// added; an element one side deleted stays deleted unless the other side changed it. Returns nil for "absent".
+    static func merge3(base: JSONValue?, mine: JSONValue?, theirs: JSONValue?) -> JSONValue? {
+        if mine == base { return theirs }
+        if theirs == base || theirs == mine { return mine }
+        // Deleted on this side, changed on the other: the change wins.
+        if mine == nil { return theirs }
+        switch (mine, theirs) {
+        case let (.object(m)?, .object(t)?):
+            let b = base?.object ?? [:]
+            var out: [String: JSONValue] = [:]
+            for k in Set(m.keys).union(t.keys).union(b.keys) {
+                if let v = merge3(base: b[k], mine: m[k], theirs: t[k]) { out[k] = v }
+            }
+            return .object(out)
+        case let (.array(m)?, .array(t)?):
+            let b = base?.array ?? []
+            guard let key = elementKey(m + t + b) else { return mine }
+            func index(_ a: [JSONValue]) -> [JSONValue: JSONValue] {
+                var d: [JSONValue: JSONValue] = [:]
+                for e in a { if let k = e.object?[key], d[k] == nil { d[k] = e } }
+                return d
+            }
+            let bi = index(b), mi = index(m), ti = index(t)
+            var ids: [JSONValue] = []
+            var seen = Set<JSONValue>()
+            for e in m { if let k = e.object?[key], seen.insert(k).inserted { ids.append(k) } }
+            for e in t { if let k = e.object?[key], bi[k] == nil, seen.insert(k).inserted { ids.append(k) } }
+            // Elements mine deleted but theirs changed come back at theirs' position relative order (appended).
+            for e in t { if let k = e.object?[key], bi[k] != nil, mi[k] == nil, ti[k] != bi[k], seen.insert(k).inserted { ids.append(k) } }
+            return .array(ids.compactMap { merge3(base: bi[$0], mine: mi[$0], theirs: ti[$0]) })
+        default:
+            return mine
+        }
+    }
+
+    /// "id" or "n" when every element is an object carrying it.
+    private static func elementKey(_ a: [JSONValue]) -> String? {
+        guard !a.isEmpty else { return nil }
+        for k in ["id", "n"] where a.allSatisfy({ $0.object?[k] != nil }) { return k }
+        return nil
+    }
+}

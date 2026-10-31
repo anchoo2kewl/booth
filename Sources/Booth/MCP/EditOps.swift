@@ -465,7 +465,9 @@ enum EditHistory {
             guard let top = stack(p, undo ? "undo" : "redo").last else { break }
             let current = try Data(contentsOf: file)
             try push(current, p, undo ? "redo" : "undo")
-            try Data(contentsOf: top).write(to: file, options: .atomic)
+            let restored = try Data(contentsOf: top)
+            try restored.write(to: file, options: .atomic)
+            ProjectStore.noteBaseline(p.id, restored)
             try FileManager.default.removeItem(at: top)
             done += 1
         }

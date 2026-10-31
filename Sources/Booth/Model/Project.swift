@@ -276,13 +276,13 @@ enum ProjectStore {
         UserDefaults(suiteName: "com.anshumanbiswas.booth")?.set(url.path, forKey: "scriptsDir")
     }
 
-    private static let encoder: JSONEncoder = {
+    static let encoder: JSONEncoder = {
         let e = JSONEncoder()
         e.outputFormatting = [.prettyPrinted, .sortedKeys]
         e.dateEncodingStrategy = .iso8601
         return e
     }()
-    private static let decoder: JSONDecoder = {
+    static let decoder: JSONDecoder = {
         let d = JSONDecoder()
         d.dateDecodingStrategy = .iso8601
         return d
@@ -292,10 +292,20 @@ enum ProjectStore {
 
     static func list() -> [Project] {
         let dirs = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
-        return dirs.compactMap { load($0.lastPathComponent) }.sorted { $0.updated > $1.updated }
+        return dirs.compactMap { peek($0.lastPathComponent) }.sorted { $0.updated > $1.updated }
     }
 
+    /// Reads a project to work on and save back: its bytes become the baseline the next save merges against.
     static func load(_ id: String) -> Project? {
+        guard let data = try? Data(contentsOf: fileURL(id)),
+              let p = try? decoder.decode(Project.self, from: data) else { return nil }
+        noteBaseline(id, data)
+        return p
+    }
+
+    /// Reads a project only to look at it (lists, summaries). Must not move the baseline: a window still holding
+    /// an older copy would then overwrite edits made elsewhere instead of merging them.
+    static func peek(_ id: String) -> Project? {
         guard let data = try? Data(contentsOf: fileURL(id)) else { return nil }
         return try? decoder.decode(Project.self, from: data)
     }
@@ -307,20 +317,59 @@ enum ProjectStore {
     /// Accepts a project id, a title, a script path, or "latest".
     static func find(_ ref: String) throws -> Project {
         let all = list()
-        if ref == "latest", let p = all.first { return p }
+        if ref == "latest", let first = all.first, let p = load(first.id) { return p }
         let stem = URL(fileURLWithPath: ref).deletingPathExtension().lastPathComponent
-        if var p = all.first(where: { $0.id == ref || $0.id == stem || $0.title == ref || ($0.scriptPath != nil && $0.scriptPath == ref) }) {
-            if (try? refresh(&p)) == true { try? save(p) }
+        if let match = all.first(where: { $0.id == ref || $0.id == stem || $0.title == ref || ($0.scriptPath != nil && $0.scriptPath == ref) }),
+           var p = load(match.id) {
+            if (try? refresh(&p)) == true, let q = try? save(p) { p = q }
             return p
         }
         throw ProjectError.notFound(ref)
     }
 
-    static func save(_ p: Project) throws {
+    /// The bytes this process last read or wrote for each project, so a save can tell whether someone else (the app,
+    /// the MCP server) changed the file in between.
+    private static var baselines: [String: Data] = [:]
+    private static let baselineLock = NSLock()
+
+    static func noteBaseline(_ id: String, _ data: Data) {
+        baselineLock.lock(); baselines[id] = data; baselineLock.unlock()
+    }
+
+    /// Writes the project and returns what was written. If the file changed since this process last read or wrote
+    /// it, both edits are merged three-way first (this save wins only where both changed the same value), so an
+    /// edit made over MCP while the app was recording isn't overwritten by the app's older copy.
+    @discardableResult
+    static func save(_ p: Project) throws -> Project {
         var p = p
         p.updated = Date()
         try FileManager.default.createDirectory(at: p.passesDir, withIntermediateDirectories: true)
-        try encoder.encode(p).write(to: fileURL(p.id), options: .atomic)
+        let url = fileURL(p.id)
+        baselineLock.lock(); let base = baselines[p.id]; baselineLock.unlock()
+        if let base, let disk = try? Data(contentsOf: url), disk != base {
+            p = merged(base: base, mine: p, theirs: disk) ?? p
+        }
+        let data = try encoder.encode(p)
+        try data.write(to: url, options: .atomic)
+        noteBaseline(p.id, data)
+        return p
+    }
+
+    /// Uses the store's own coders (ISO-8601 dates) throughout: mixing date formats would make the result fail to
+    /// decode and the save fall back to overwriting.
+    static func merged(base: Data, mine: Project, theirs: Data) -> Project? {
+        do {
+            let b = try decoder.decode(JSONValue.self, from: base)
+            let t = try decoder.decode(JSONValue.self, from: theirs)
+            let m = try decoder.decode(JSONValue.self, from: encoder.encode(mine))
+            guard let out = JSONValue.merge3(base: b, mine: m, theirs: t) else { return nil }
+            var q = try decoder.decode(Project.self, from: encoder.encode(out))
+            q.updated = mine.updated
+            return q
+        } catch {
+            FileHandle.standardError.write(Data("project merge failed, keeping this side: \(error)\n".utf8))
+            return nil
+        }
     }
 
     /// Open a script: reuse its project if one exists (keeping recordings, re-synced to the .md), else create it.
@@ -329,7 +378,7 @@ enum ProjectStore {
         if var existing = load(id) {
             existing.scriptPath = url.path
             _ = try refresh(&existing)
-            try save(existing)
+            existing = try save(existing)
             return existing
         }
         let parsed = try ScriptParser.parse(url)
@@ -386,7 +435,7 @@ enum ProjectStore {
         for i in p.lines.indices { p.lines[i].original = p.lines[i].text }
         p.scriptHash = hash(url)
         p.structureEdited = nil
-        try save(p)
+        p = try save(p)
     }
 
     /// Link a project to an .md (writing its lines there): from then on the .md and the project stay in sync.
@@ -396,7 +445,7 @@ enum ProjectStore {
         for i in p.lines.indices { p.lines[i].original = p.lines[i].text }
         p.scriptHash = hash(url)
         p.structureEdited = nil
-        try save(p)
+        p = try save(p)
     }
 
     // MARK: - New projects
@@ -500,7 +549,7 @@ enum ProjectStore {
             try? FileManager.default.removeItem(at: p.compositeURL)
         }
         p.words = nil
-        try save(p)
+        p = try save(p)
         return buf
     }
 
@@ -511,7 +560,7 @@ enum ProjectStore {
         let buf = try AudioIO.load(p.compositeURL)
         p.words = try Transcriber.words(buf)
         p.measuredPace = p.words.flatMap { measurePace($0, lines: p.lines) }
-        try save(p)
+        p = try save(p)
     }
 
     static func referenceWords(_ p: Project) async throws -> [TimedWord]? {
