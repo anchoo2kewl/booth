@@ -126,7 +126,7 @@ enum MCPServer {
         tool("script_file", "Lines as a file. action save (linked .md) | export{path .md/.srt/.vtt/.txt} | list{dir}.",
              ["project": P, "action": S, "path": S, "dir": S], required: ["action"]),
         tool("app", """
-             Drive the running app (starts it). action status | open_project{project} | set_mode{mode:booth|stage|cuttingRoom} | play | pause \
+             Drive the running app (starts it). action status | open_project{project} | set_mode{mode:booth|stage|cuttingRoom|board} | play | pause \
              | seek{t} | select_line{line} | open_teleprompter | record_start{kind:full|line|stage, line, source:display|window|area, window, \
              mic, camera, system_audio, countdown, new_project} | record_pause | marker | record_stop.
              """, ["action": S, "project": S, "mode": S, "t": N, "line": I, "kind": S, "source": S, "window": S, "mic": B, "camera": B,

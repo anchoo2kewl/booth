@@ -58,7 +58,7 @@ struct ProjectMenu: View {
         Menu {
             ForEach(state.projects) { p in Button(p.id) { state.openProject(p.id) } }
         } label: {
-            Label(state.project?.title ?? "Projects", systemImage: "folder")
+            Label(state.project?.id ?? "Projects", systemImage: "folder")
         }
         .fixedSize()
         .onAppear { if state.projects.isEmpty { state.refreshProjects() } }

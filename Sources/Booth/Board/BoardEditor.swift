@@ -24,6 +24,9 @@ final class BoardEditorModel: ObservableObject {
     @Published var error: String?
     @Published var drawings: [GoDrawClient.Summary] = []
     private let undoStack = UndoStack<Data>()
+    /// The editor on screen (for the app's control socket: seek, play, and a look at the player's state).
+    static weak var current: BoardEditorModel?
+    private var playhead: BoardPlayhead?
     private var saveTask: Task<Void, Never>?
     private var clock: Timer?
     private var watch: Timer?
@@ -59,6 +62,10 @@ final class BoardEditorModel: ObservableObject {
             duration = p.duration
             await seek(0)
             state.modeUndo = { [weak self] undo in self?.step(undo: undo) ?? false }
+            Self.current = self
+            let ph = BoardPlayhead(self)
+            playhead = ph
+            Playheads.register(ph, mode: "board")
             onDisk = try? Data(contentsOf: d.sceneURL)
             watch = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.reloadIfChangedOnDisk() }
@@ -226,7 +233,7 @@ final class BoardEditorModel: ObservableObject {
     func flushSave() {
         saveTask?.cancel()
         saveTask = nil
-        guard let d = doc else { return }
+        guard let d = doc, (try? JSONSerialization.jsonObject(with: onDisk ?? Data()) as? NSDictionary) != (d.scene as NSDictionary) else { return }
         do { try d.save(); onDisk = try? Data(contentsOf: d.sceneURL) } catch { state.message = "Saving the scene: \(error.localizedDescription)" }
         objectWillChange.send()
     }
@@ -485,17 +492,31 @@ final class BoardEditorModel: ObservableObject {
     }
 }
 
+/// Board's playhead for the control socket.
+@MainActor
+final class BoardPlayhead: PlayheadControl {
+    weak var model: BoardEditorModel?
+    init(_ m: BoardEditorModel) { model = m }
+    var time: Double { model?.time ?? 0 }
+    var playing: Bool { model?.playing ?? false }
+    func seek(_ t: Double) { Task { await model?.seek(t) } }
+    func togglePlay() { model?.togglePlay() }
+}
+
 // MARK: - Views
 
 struct BoardView: View {
     @EnvironmentObject var state: AppState
 
     var body: some View {
-        if let p = state.project, BoardProject.isBoard(p) {
-            BoardEditorHost(state: state, projectID: p.id).id(p.id)
-        } else {
-            BoardStartView()
+        Group {
+            if let p = state.project, BoardProject.isBoard(p) {
+                BoardEditorHost(state: state, projectID: p.id).id(p.id)
+            } else {
+                BoardStartView()
+            }
         }
+        .navigationTitle(state.project?.id ?? "Booth")
     }
 }
 

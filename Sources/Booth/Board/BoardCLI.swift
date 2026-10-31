@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import Foundation
+import SwiftUI
 
 // Board from the command line (the same calls the MCP server makes). Outputs are compact on purpose.
 //   Booth board list                                   drawings on go-draw
@@ -12,6 +13,7 @@ import Foundation
 //   Booth board attach <project> <bundle>              attach a motion document to a project (it keeps its video)
 //   Booth board render <project>                       re-render the picture if the scene changed
 //   Booth board export <project> <out.mp4> [height] [fps] [h264|hevc|prores]
+//   Booth board view-test <bundle> <out-dir> [t] [pre]  the editor's on-screen player in a window (window.png, snapshot.png)
 //   Booth board-test <out-dir>                         end-to-end check (set BOOTH_PROJECTS_DIR to a scratch folder)
 
 enum BoardCLI {
@@ -87,6 +89,27 @@ enum BoardCLI {
             try await BoardProject.renderIfNeeded(&p)
             try ProjectStore.save(p)
             print(stale ? "rendered" : "up to date")
+        case "view-test":
+            // The editor's on-screen player in a real window: does it draw? (writes window.png and snapshot.png)
+            guard r.count >= 2 else { usage() }
+            let b = URL(fileURLWithPath: r[0]), out = URL(fileURLWithPath: r[1], isDirectory: true)
+            try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+            NSApplication.shared.setActivationPolicy(.regular)
+            let p = MotionPlayer(bundle: b, offscreen: false)
+            let w = NSWindow(contentRect: CGRect(x: 100, y: 100, width: 800, height: 450), styleMask: [.titled], backing: .buffered, defer: false)
+            if r.count > 3 { try await p.load() }   // load before it's in a window, as the editor does
+            w.contentView = NSHostingView(rootView: GeometryReader { _ in ZStack(alignment: .topLeading) { Color.black; PlayerView(webView: p.webView) } }.frame(width: 800, height: 450))
+            w.makeKeyAndOrderFront(nil)
+            if r.count <= 3 { try await p.load() }
+            try await p.seek(Double(r.count > 2 ? r[2] : "30") ?? 30)
+            try await Task.sleep(nanoseconds: 1_500_000_000)
+            let info = try await p.eval("JSON.stringify({iw: innerWidth, ih: innerHeight, t: boothMotion.time, st: document.querySelector('.bm-stage') && document.querySelector('.bm-stage').style.transform})")
+            print(info ?? "")
+            print("window \(w.windowNumber)"); fflush(stdout)
+            let shot = Process(); shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            shot.arguments = ["-x", "-o", "-l", "\(w.windowNumber)", out.appendingPathComponent("window.png").path]
+            try shot.run(); shot.waitUntilExit()
+            try MotionRender.writePNG(try await p.frame(at: Double(r.count > 2 ? r[2] : "30") ?? 30, size: CGSize(width: 800, height: 450)), to: out.appendingPathComponent("snapshot.png"))
         case "export":
             guard r.count >= 2 else { usage() }
             var p = try ProjectStore.find(r[0])

@@ -90,6 +90,7 @@ struct RootView: View {
                 .navigationSplitViewColumnWidth(min: 220, ideal: 250)
         } detail: {
             state.mode.makeView(state)
+                .navigationTitle(state.project?.id ?? "Booth")
         }
             .toolbar {
                 ToolbarItem(placement: .principal) { ModePicker() }

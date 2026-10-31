@@ -49,11 +49,22 @@ enum ControlActions {
                 guard let m = req["mode"] as? String else { throw Control.ControlError(message: "mode is required") }
                 let id = ["cutting": "cuttingRoom", "cutting_room": "cuttingRoom", "edit": "cuttingRoom", "record": "stage", "voice": "booth"][m] ?? m
                 guard Modes.all.contains(where: { $0.id == id }) else {
-                    throw Control.ControlError(message: "Unknown mode \(m): booth, stage or cuttingRoom")
+                    throw Control.ControlError(message: "Unknown mode \(m): booth, stage, cuttingRoom or board")
                 }
                 guard isIdle(state) else { throw Control.ControlError(message: "Stop the recording first") }
                 state.switchMode(id)
                 return status(state)
+
+            case "board_debug":
+                // What the Board editor's player is showing (for diagnosing a blank preview).
+                guard let m = BoardEditorModel.current, let p = m.player else { throw Control.ControlError(message: "no Board editor open") }
+                let js = "JSON.stringify({iw: innerWidth, ih: innerHeight, t: window.boothMotion && boothMotion.time, d: window.boothMotion && boothMotion.duration, st: (document.querySelector('.bm-stage')||{style:{}}).style.transform, n: document.querySelectorAll('.bm-el').length})"
+                let info = (try? await p.eval(js)) as? String ?? "?"
+                if let path = req["snapshot"] as? String, let img = try? await p.frame(at: m.time, size: CGSize(width: 960, height: 540)) {
+                    try? MotionRender.writePNG(img, to: URL(fileURLWithPath: path))
+                }
+                return ["player": info, "frame": "\(p.webView.frame)", "window": p.webView.window != nil, "hidden": p.webView.isHiddenOrHasHiddenAncestor,
+                        "superview": String(describing: type(of: p.webView.superview as Any))]
 
             case "play", "pause":
                 let want = action == "play"

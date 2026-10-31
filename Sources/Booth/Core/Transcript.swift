@@ -85,6 +85,6 @@ enum Handoff {
         s.captionsSidecar = .none
         try await ExportService.export(job, settings: s, to: url, progress: progress)
         let lines = await lines(for: job)
-        try await state.newProject(video: url, title: "\(p.title) (voice-over)", lines: lines)
+        try await state.newProject(video: url, title: "\(p.id) voice-over", lines: lines)
     }
 }
