@@ -177,7 +177,7 @@ final class StageRenderer: @unchecked Sendable {
         let dx = rect.midX - previous.midX, dy = rect.midY - previous.midY, dw = rect.width - previous.width
         let moved = max(abs(dx), abs(dy), abs(dw))
         if look.motionBlur > 0, moved * CGFloat(look.motionBlur) > 1.5 {
-            let n = max(3, min(blurTaps, Int(moved * CGFloat(look.motionBlur) / 2) + 2))
+            let n = max(3, min(blurTaps, Int(min(CGFloat(blurTaps), moved * CGFloat(look.motionBlur) / 2)) + 2))
             var acc: CIImage?
             for i in 0..<n {
                 let u = CGFloat(i) / CGFloat(n - 1) * CGFloat(look.motionBlur)
@@ -264,7 +264,7 @@ final class StageRenderer: @unchecked Sendable {
             let q = map(prevState.position, previous.screen)
             let dist = hypot(p.x - q.x, p.y - q.y) * CGFloat(look.cursor.motionBlur)
             if dist > 3 {
-                let n = max(3, min(blurTaps + 2, Int(dist / 3) + 2))
+                let n = max(3, min(blurTaps + 2, Int(min(CGFloat(blurTaps + 2), dist / 3)) + 2))
                 var acc: CIImage?
                 for i in 0..<n {
                     let u = CGFloat(i) / CGFloat(n - 1) * CGFloat(look.cursor.motionBlur)
@@ -310,7 +310,8 @@ final class StageRenderer: @unchecked Sendable {
             grad.radius0 = Float(r); grad.radius1 = Float(r + 4 * w)
             grad.color0 = CIColor(red: 0, green: 0, blue: 0, alpha: 0.16 * fade)      // premultiplied black
             grad.color1 = CIColor(red: 0, green: 0, blue: 0, alpha: 0)
-            let halo = grad.outputImage!.cropped(to: circle(r + 4 * w).extent)
+            guard let haloImage = grad.outputImage else { continue }
+            let halo = haloImage.cropped(to: circle(r + 4 * w).extent)
                 .applyingFilter("CISourceOutCompositing", parameters: [kCIInputBackgroundImageKey: circle(r)])
             let disc = fill(circle(r), white: true, 0.16 * fade)
             let rimMask = circle(r + w / 2).applyingFilter("CISourceOutCompositing", parameters: [kCIInputBackgroundImageKey: circle(max(0.5, r - w / 2))])

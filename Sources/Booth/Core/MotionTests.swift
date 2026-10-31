@@ -68,7 +68,8 @@ enum MotionTests {
             let tt = doc.duration * (0.5 + Double(k) * 0.025)
             try await p.seek(tt)
             let a = await p.rect(text), b = await p.rect(mover)
-            if let a, let b, a.width > 1, b.width > 1 { probe = tt; break }
+            let screen = CGRect(origin: .zero, size: size).insetBy(dx: 40, dy: 40)
+            if let a, let b, a.width > 1, b.width > 1, screen.contains(CGPoint(x: a.midX, y: a.midY)), screen.intersects(b) { probe = tt; break }
         }
         let before = try await p.frame(at: probe, size: s)
         let r0 = await p.rect(mover)
