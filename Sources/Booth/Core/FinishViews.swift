@@ -25,17 +25,8 @@ extension AppState {
     func chooseMusic() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.audio, .mp3, .mpeg4Audio, .wav]
-        guard panel.runModal() == .OK, let url = panel.url, var p = project else { return }
-        Task {
-            do {
-                try await AudioFinishing.setMusic(url, in: &p)
-                project = p
-                persist()
-                message = "Music: \(url.lastPathComponent)"
-            } catch {
-                message = "Music: \(error.localizedDescription)"
-            }
-        }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        useMusicFile(url)
     }
 
     func removeMusic() {
@@ -287,24 +278,8 @@ struct FinishAudioSection: View {
         }
         LabeledSlider("Fade in", value: bind(\.fadeIn), range: 0...3, format: "%.1f s")
         LabeledSlider("Fade out", value: bind(\.fadeOut), range: 0...5, format: "%.1f s")
-        if let id = s.music.sourceID, let src = state.project?.timeline.source(id) {
-            HStack {
-                Image(systemName: "music.note")
-                Text(URL(fileURLWithPath: src.path).lastPathComponent).lineLimit(1)
-                Spacer()
-                Button("Replace…") { state.chooseMusic() }
-                Button { state.removeMusic() } label: { Image(systemName: "trash") }.buttonStyle(.borderless)
-            }
-            LabeledSlider("Music level", value: bind(\.music.gainDb), range: -40 ... -6, format: "%.0f dB")
-            Toggle("Loop music", isOn: bind(\.music.loop))
-            Toggle("Duck under the voice", isOn: bind(\.music.duck.enabled))
-            if s.music.duck.enabled {
-                LabeledSlider("Duck by", value: bind(\.music.duck.depthDb), range: 3...30, format: "%.0f dB")
-                LabeledSlider("Recover", value: bind(\.music.duck.release), range: 0.2...3, format: "%.1f s")
-            }
-        } else {
-            Button { state.chooseMusic() } label: { Label("Add Music…", systemImage: "music.note") }
-        }
+        // Background music: made here, from the library, or a free search; balanced against the voice.
+        MusicSection()
     }
 }
 
