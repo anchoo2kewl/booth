@@ -172,7 +172,7 @@ final class BoardEditorModel: ObservableObject {
                 duration = p.duration
                 try? await p.seek(time)
             } else if live {
-                for op in ops { if let id = op["id"] as? String, let props = op["props"] as? [String: Any] { try? await player?.setProps(id, props) } }
+                for op in ops { if let id = op["id"] as? String, op["props"] is [String: Any] { try? await player?.setProps(id, d.props(id)) } }
                 try? await player?.seek(time)
             } else {
                 try? await player?.reload(scene: d.scene)
@@ -898,7 +898,7 @@ struct ElementInspector: View {
             }
             if type == "text" {
                 TextEditor(text: $text.value).font(.body).frame(height: 70).border(Color.secondary.opacity(0.3))
-                    .onAppear { text.value = props["text"] as? String ?? "" }
+                    .onAppear { text.value = props["text"] as? String ?? ((props["spans"] as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined() ?? "") }
                 Button("Apply Text") { model.set(["text": text.value], name: "Text") }
                 number("size", "Size")
                 color("color", "Colour")

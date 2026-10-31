@@ -133,9 +133,17 @@ struct MotionDocument {
         guard let kind = op["op"] as? String else { throw MotionError.bad("op without \"op\"") }
         switch kind {
         case "set":
-            guard let id = op["id"] as? String, let props = op["props"] as? [String: Any] else { throw MotionError.bad("set needs id and props") }
+            guard let id = op["id"] as? String, let props0 = op["props"] as? [String: Any] else { throw MotionError.bad("set needs id and props") }
             var els = elements
             guard let i = els.firstIndex(where: { $0["id"] as? String == id }) else { throw MotionError.notFound(id) }
+            var props = props0
+            // Text set on a text made of spans replaces the spans (keeping the first span's colour and weight).
+            if let text = props["text"] as? String, props["spans"] == nil, let spans = (els[i]["props"] as? [String: Any])?["spans"] as? [[String: Any]] {
+                var first = spans.first ?? [:]
+                first["text"] = text
+                props["spans"] = [first]
+                props["text"] = nil
+            }
             els[i]["props"] = Self.merge(els[i]["props"] as? [String: Any] ?? [:], props)
             for key in ["name", "parent", "layer"] where op[key] != nil { els[i][key] = op[key] is NSNull ? nil : op[key] }
             setElements(els)
