@@ -62,6 +62,12 @@ final class AppState: ObservableObject {
     @Published var plosives = UserDefaults.standard.object(forKey: "plosives") as? Bool ?? true { didSet { UserDefaults.standard.set(plosives, forKey: "plosives") } }
     @Published var plosiveAmount = UserDefaults.standard.object(forKey: "plosiveAmount") as? Double ?? 14 { didSet { UserDefaults.standard.set(plosiveAmount, forKey: "plosiveAmount") } }
     @Published var plosiveSensitivity = UserDefaults.standard.object(forKey: "plosiveSensitivity") as? Double ?? 0.75 { didSet { UserDefaults.standard.set(plosiveSensitivity, forKey: "plosiveSensitivity") } }
+    /// Studio sound (Studio): tone toward a broadcast voice-over, warmth, a small room. Applied to every preset that
+    /// colours the voice (not Clean only or Raw).
+    @Published var studio = UserDefaults.standard.object(forKey: "studio") as? Bool ?? true { didSet { UserDefaults.standard.set(studio, forKey: "studio") } }
+    @Published var studioTone = UserDefaults.standard.object(forKey: "studioTone") as? Double ?? 0.8 { didSet { UserDefaults.standard.set(studioTone, forKey: "studioTone") } }
+    @Published var warmth = UserDefaults.standard.object(forKey: "warmth") as? Double ?? 0.3 { didSet { UserDefaults.standard.set(warmth, forKey: "warmth") } }
+    @Published var room = UserDefaults.standard.object(forKey: "room") as? Double ?? 0.0 { didSet { UserDefaults.standard.set(room, forKey: "room") } }
     /// Loudness and peak of the project's processed audio, once it's been processed this session.
     @Published var processedLevel: Analysis?
     private var seenStamp: Date?
@@ -583,7 +589,8 @@ final class AppState: ObservableObject {
         let mode = forceListen ?? listen
         Task {
             do {
-                let item = try await Playback.item(p, listen: mode, muting: muting, music: withMusic && muting == nil && recording == nil)
+                let item = try await Playback.item(p, listen: mode, muting: muting, music: withMusic && muting == nil && recording == nil,
+                                                   finish: muting == nil && recording == nil)
                 player.replaceCurrentItem(with: item)
                 await player.seek(to: CMTime(seconds: time, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
             } catch {
@@ -811,16 +818,19 @@ final class AppState: ObservableObject {
         s.plosiveEnabled = plosives
         s.plosiveReductionDb = plosiveAmount
         s.plosiveSensitivity = plosiveSensitivity
+        if s.studioEnabled {
+            s.studioEnabled = studio
+            s.studioTone = studioTone; s.warmth = warmth; s.room = room
+        }
         return s
     }
 
     /// What processing would run now (the preset with output loudness and plosive choices), and whether the processed
     /// file already came from exactly that and the current takes (so processing again would change nothing).
     func processingSignature(_ presetName: String) -> String? {
-        guard let p = project, let preset = Preset.all.first(where: { $0.name == presetName }),
-              let d = try? JSONEncoder().encode(settings(preset)) else { return nil }
+        guard let p = project, let preset = Preset.all.first(where: { $0.name == presetName }) else { return nil }
         let take = ((try? FileManager.default.attributesOfItem(atPath: p.compositeURL.path))?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-        return "\(preset.name)|\(take)|" + String(decoding: d, as: UTF8.self)
+        return "\(preset.name)|\(take)|" + settings(preset).signatureJSON
     }
     func alreadyProcessed(_ presetName: String) -> Bool {
         guard let p = project, p.processedIsCurrent, let sig = processingSignature(presetName),
@@ -890,7 +900,8 @@ final class AppState: ObservableObject {
 /// Builds what the player plays: the silent video plus whichever audio is being auditioned.
 @MainActor
 enum Playback {
-    static func item(_ p: Project, listen: AppState.Listen, muting: ClosedRange<Double>?, music: Bool = false) async throws -> AVPlayerItem {
+    /// `finish`: play the finished mix (master level, and the music when `music`) instead of the bare take.
+    static func item(_ p: Project, listen: AppState.Listen, muting: ClosedRange<Double>?, music: Bool = false, finish: Bool = false) async throws -> AVPlayerItem {
         if listen == .reference, let ref = p.referencePath { return AVPlayerItem(url: URL(fileURLWithPath: ref)) }
         // The picture as Booth shows it: as-is, or rendered when the project needs it (a Stage look, an edit).
         let vo = try VoiceOverCompositor.forProject(p, preview: true)
@@ -905,13 +916,16 @@ enum Playback {
             return it
         }
         let dur = CompositionBuilder.cm(p.videoDuration)
-        let audioURL: URL? = switch listen {
+        var audioURL: URL? = switch listen {
         case .composite: p.hasComposite ? p.compositeURL : nil
         case .processed: p.processedIsCurrent ? p.processedURL : (p.hasComposite ? p.compositeURL : nil)
         default: nil
         }
-        // the music as it'll be mixed (ducked under this take), on its own track
-        if music, listen != .reference, FinishSettings.of(p).music.sourceID != nil,
+        // the take as it'll be exported: finished (master level) with the music balanced against this take
+        if finish, muting == nil, let take = audioURL,
+           let mixed = try? await Task.detached(operation: { try MusicMix.playbackMix(p, voice: take, music: music) }).value {
+            audioURL = mixed
+        } else if music, listen != .reference, FinishSettings.of(p).music.sourceID != nil,
            let bed = try? await Task.detached(operation: { try MusicMix.playbackBed(p, ducked: listen != .silent) }).value {
             let a = AVURLAsset(url: bed)
             if let at = try? await a.loadTracks(withMediaType: .audio).first,

@@ -49,7 +49,7 @@ enum MotionRender {
             AVVideoColorPropertiesKey: [AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
                                         AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
                                         AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2],
-            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: Int(Double(w * h) * rate * 0.16),
+            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: min(Int(Double(w * h) * rate * 0.16), 60_000_000),
                                               AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel],
         ])
         input.expectsMediaDataInRealTime = false

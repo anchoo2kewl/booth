@@ -209,8 +209,8 @@ struct MusicSection: View {
         Toggle("Balance against the voice", isOn: bind(\.music.autoBalance))
             .help("Sets the music from the voice's loudness while speaking, so it sits the same way in every project")
         if s.music.autoBalance {
-            LabeledSlider("Music under voice", value: bind(\.music.bedDb), range: -32 ... -4, format: "%.0f LU")
-                .help("Higher = louder music")
+            LabeledSlider("Music under voice", value: bind(\.music.bedDb), range: -26 ... -2, format: "%.0f LU")
+                .help("How far under your voice the music sits while you speak, as you hear it (−12 is a full, clear balance); it comes back up in the pauses. Higher = louder music")
         } else {
             LabeledSlider("Music level", value: bind(\.music.gainDb), range: -40 ... -6, format: "%.0f dB")
         }
@@ -219,9 +219,13 @@ struct MusicSection: View {
             LabeledSlider("Duck by", value: bind(\.music.duck.depthDb), range: 3...15, format: "%.0f dB")
             LabeledSlider("Duck in", value: bind(\.music.duck.attack), range: 0.05...0.6, format: "%.2f s")
             LabeledSlider("Recover", value: bind(\.music.duck.release), range: 0.2...3, format: "%.1f s")
+            LabeledSlider("Make room for words", value: bind(\.music.duck.speechBandDb), range: 0...9, format: "%.0f dB")
+                .help("While you speak, the music's speech band (300 Hz–4 kHz) goes down this much more, so it can stay full and loud without covering words")
         }
         LabeledSlider("Clear the voice band", value: bind(\.music.voiceDipDb), range: -6...0, format: "%.1f dB")
             .help("A gentle dip around 3 kHz on the music, where speech is clearest")
+        LabeledSlider("Master", value: bind(\.masterLUFS), range: FinishSettings.masterRange, format: "%.0f LUFS")
+            .help("The finished mix's loudness: −14 is what YouTube and most platforms play at; louder is pushed into the −1 dBTP peak guard")
         LabeledSlider("Music fade in", value: bind(\.music.fadeIn), range: 0...5, format: "%.1f s")
         LabeledSlider("Music fade out", value: bind(\.music.fadeOut), range: 0...8, format: "%.1f s")
         if s.music.generated == nil && s.music.youtube == nil {

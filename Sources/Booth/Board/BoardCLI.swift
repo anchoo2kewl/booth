@@ -97,7 +97,7 @@ enum BoardCLI {
     }
 
     private static func usage() -> Never {
-        print("usage: Booth board list | outline <ref> | create <spec.json> [title] | new <ref> [lines.txt] [title] | open <bundle> [title] | attach <project> <bundle> | redirect <project> | render <project> | export <project> <out.mp4> [height] [fps] [codec]")
+        print("usage: Booth board list | outline <ref> | create <spec.json> [title] | new <ref> [lines.txt] [title] | open <bundle> [title] | attach <project> <bundle> | redirect <project> | resolution <project> 1080|1440|4k | render <project> | export <project> <out.mp4> [height] [fps] [codec]")
         exit(2)
     }
 
@@ -153,6 +153,13 @@ enum BoardCLI {
             try await BoardProject.renderIfNeeded(&p)
             p = try ProjectStore.save(p)
             print("\(p.id): picture \(p.videoURL.lastPathComponent) (\(String(format: "%.1f", p.videoDuration)) s), \(p.lines.count) lines")
+        case "resolution":
+            // board resolution <project> 1080|1440|2160 (or 4k): the picture renders at that height next time
+            guard r.count >= 2, let h = r[1].lowercased() == "4k" ? 2160 : Double(r[1].lowercased().replacingOccurrences(of: "p", with: "")) else { usage() }
+            var p = try ProjectStore.find(r[0])
+            try BoardProject.setOutputHeight(&p, h)
+            try ProjectStore.save(p)
+            print("\(p.id): picture \(Int(BoardProject.document(p)?.outputHeight ?? h))p\(BoardProject.isStale(p) ? " (renders again)" : "")")
         case "render":
             guard let id = r.first else { usage() }
             var p = try ProjectStore.find(id)

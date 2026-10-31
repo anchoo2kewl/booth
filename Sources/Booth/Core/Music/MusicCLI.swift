@@ -10,7 +10,7 @@ enum MusicCLI {
       Booth music get <openverse-id> [--by]
       Booth music library [folder…]
       Booth music add <project> (gen [spec key=value…] | <file>)
-      Booth music mix <project> [key=value…]   (auto=true bed=-20 duck=8 attack=0.15 release=0.8 fadein=1 fadeout=2.5 dip=-3 offset=0 loop=true gain=-20)
+      Booth music mix <project> [key=value…]   (auto=true bed=-12 (LU under the voice while it speaks) band=6 master=-14 duck=8 attack=0.15 release=0.8 fadein=1 fadeout=2.5 dip=-3 offset=0 loop=true gain=-20)
       Booth music report <project>
       Booth music preview <project> <from> <to>
       Booth music remove <project>

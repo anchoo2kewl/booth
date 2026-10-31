@@ -1102,6 +1102,19 @@ final class BoardEditorModel: ObservableObject {
         return j.status == .done
     }
 
+    /// The picture's resolution (1080p, 1440p, 4K): it renders again at that size.
+    var outputHeight: Double { project.flatMap(BoardProject.document)?.outputHeight ?? 1080 }
+
+    func setResolution(_ h: Double) {
+        guard var p = project, h != outputHeight else { return }
+        flushSave()
+        do {
+            try BoardProject.setOutputHeight(&p, h)
+            state.show(try ProjectStore.save(p))
+            objectWillChange.send()
+        } catch { state.message = error.localizedDescription }
+    }
+
     func voiceInBooth() {
         Task { if await renderPicture() { state.switchMode("booth") } }
     }

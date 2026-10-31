@@ -83,6 +83,8 @@ struct TransportBar: View {
                     .help(state.recording != nil ? "Recording is always without music" : "Play back with the music under your take, as it'll be mixed (recording never plays it)")
                 MusicLevelSlider()
                     .disabled(state.recording != nil)
+                MasterLevelSlider()
+                    .disabled(state.recording != nil)
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 9)
@@ -269,13 +271,29 @@ struct MusicLevelSlider: View {
     var body: some View {
         HStack(spacing: 4) {
             Image(systemName: "person.wave.2").foregroundStyle(.secondary).help("Voice")
-            Slider(value: Binding(get: { state.finish.music.autoBalance ? state.finish.music.bedDb : -20 },
+            Slider(value: Binding(get: { state.finish.music.autoBalance ? state.finish.music.bedDb : -12 },
                                   set: { v in state.updateFinish { $0.music.autoBalance = true; $0.music.bedDb = (v * 2).rounded() / 2 } }),
-                   in: -32 ... -4)
+                   in: -26 ... -2)
                 .frame(width: 120)
             Image(systemName: "music.note").foregroundStyle(.secondary).help("Music")
             Text(String(format: "%.0f", state.finish.music.bedDb)).font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 24)
         }
-        .help("Music level: right for louder music. It's set against your voice (LU under it while you speak), so it holds across takes; playback updates when you let go")
+        .help("Music level: right for louder music. The number is how far under your voice the music sits while you speak, as you hear it; it's set against whichever take plays, so it holds across takes and processing. Playback updates when you let go")
+    }
+}
+
+/// The finished mix's loudness (LUFS), beside the balance.
+struct MasterLevelSlider: View {
+    @EnvironmentObject var state: AppState
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "speaker.wave.2").foregroundStyle(.secondary).help("Master")
+            Slider(value: Binding(get: { state.finish.masterLUFS },
+                                  set: { v in state.updateFinish { $0.masterLUFS = v.rounded() } }),
+                   in: FinishSettings.masterRange)
+                .frame(width: 90)
+            Text(String(format: "%.0f", state.finish.masterLUFS)).font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 24)
+        }
+        .help("Master: how loud the finished mix is, in LUFS (−14 is what YouTube and most platforms play at). Playback and export both use it")
     }
 }

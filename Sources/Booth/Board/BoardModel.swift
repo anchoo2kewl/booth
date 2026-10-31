@@ -33,6 +33,9 @@ struct BoardDocument: Codable, Hashable {
     var source: DiagramRef?
     /// SHA-256 of scene.json when `motion/render.mp4` was rendered; a different hash means the picture is stale.
     var renderedHash: String?
+    /// Height `motion/render.mp4` was rendered at (nil: the scene's own, from before this was kept). Changing
+    /// `outputHeight` makes the picture stale, and it renders again at the new size (1080p, 1440p, 4K).
+    var renderedHeight: Double?
     /// Diagram-made scenes: "brand" (cream/sage/rust), "source" (the drawing's own colours) or "dark".
     var theme = "brand"
     /// "16:9", "1:1", "9:16", "4:5".
@@ -153,6 +156,7 @@ enum BoardProject {
     static func isStale(_ p: Project) -> Bool {
         guard let doc = document(p), let b = bundleURL(p) else { return false }
         return doc.renderedHash != hash(b) || !FileManager.default.fileExists(atPath: renderURL(p).path)
+            || (doc.renderedHeight ?? 1080) != doc.outputHeight.rounded()
     }
 
     // MARK: Loading a diagram
@@ -243,6 +247,7 @@ enum BoardProject {
         doc.renderedHash = hash(bundle)
         doc.fps = doc0.fps
         doc.outputHeight = doc0.height
+        doc.renderedHeight = doc0.height
         try p.setDocument(modeID, doc)
         try ProjectStore.save(p)
         return p
@@ -310,7 +315,11 @@ enum BoardProject {
         let m = try MotionDocument.load(url)
         let out = renderURL(p)
         let tmp = out.deletingLastPathComponent().appendingPathComponent("render-new.mp4")
-        try await MotionRender.movie(bundle: url, to: tmp, progress: progress)
+        // at the chosen output height (the player draws vectors, so 4K is sharp, not a blow-up of 1080p)
+        let h = doc.outputHeight.rounded()
+        var w = (m.width * h / max(1, m.height)).rounded()
+        if Int(w) % 2 != 0 { w += 1 }
+        try await MotionRender.movie(bundle: url, to: tmp, size: CGSize(width: w, height: h), progress: progress)
         try? FileManager.default.removeItem(at: out)
         try FileManager.default.moveItem(at: tmp, to: out)
         if doc.keepVideo != true {
@@ -318,6 +327,14 @@ enum BoardProject {
             p.videoDuration = m.duration
         }
         doc.renderedHash = hash(url)
+        doc.renderedHeight = h
+        try p.setDocument(modeID, doc)
+    }
+
+    /// Set the picture's height (1080, 1440, 2160 for 4K); the next render makes it at that size.
+    static func setOutputHeight(_ p: inout Project, _ h: Double) throws {
+        guard var doc = document(p) else { throw ProjectError.notFound("\(p.id) has no motion document") }
+        doc.outputHeight = max(360, min(2160, h.rounded()))
         try p.setDocument(modeID, doc)
     }
 
@@ -332,7 +349,8 @@ enum BoardProject {
         doc.renderedHash = nil
         let m = try MotionDocument.load(bundle)
         doc.fps = m.fps
-        doc.outputHeight = m.height
+        // a re-attach keeps the resolution the project was set to (4K stays 4K)
+        if document(p) == nil { doc.outputHeight = m.height }
         try p.setDocument(modeID, doc)
     }
 

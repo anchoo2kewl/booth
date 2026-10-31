@@ -64,6 +64,14 @@ struct BoardToolbar: View {
                 Button { Task { _ = await model.renderPicture() } } label: { item("Render Picture", "film", compact: compact) }
                     .help("Booth, Cutting Room and export use the rendered picture; it's out of date after edits")
             }
+            Menu {
+                Picker("Resolution", selection: Binding(get: { model.outputHeight }, set: { model.setResolution($0) })) {
+                    Text("1080p").tag(1080.0); Text("1440p").tag(1440.0); Text("4K").tag(2160.0)
+                }
+                .pickerStyle(.inline)
+            } label: { item(model.outputHeight >= 2160 ? "4K" : "\(Int(model.outputHeight))p", "rectangle.expand.vertical", compact: compact) }
+            .help("Picture resolution: the film renders at this size (4K is drawn at 4K, not enlarged), and exports keep it")
+            .fixedSize()
             Button { model.showMusic = true } label: { item("Music", "music.note", compact: compact) }
                 .help("Background music: make some, use your own, search free music, or loop a section of a YouTube video")
             Button { model.voiceInBooth() } label: { item("Voice it in Booth", "mic", compact: compact) }.help("Voice it in Booth")

@@ -20,7 +20,8 @@ extension AppState {
         FinishSettings.save(s, to: &p)
         project = p
         persist(debounce: true)
-        if s.music != before.music || s.leveler != before.leveler { musicChanged() }
+        if s.music != before.music || s.leveler != before.leveler || s.masterLUFS != before.masterLUFS
+            || s.fadeIn != before.fadeIn || s.fadeOut != before.fadeOut { musicChanged() }
     }
 
     func chooseMusic() {

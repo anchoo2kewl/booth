@@ -97,50 +97,76 @@ enum Processor {
             DSP.compress(&x, fs: fs, thresholdDb: s.compThresholdDb, ratio: s.compRatio, attackMs: s.compAttackMs,
                          releaseMs: s.compReleaseMs, kneeDb: s.compKneeDb, makeupDb: s.compMakeupDb)
         }
-        if s.loudnessEnabled {
-            try step(0.9, "Loudness")
-            let lufs = Loudness.integrated(x, fs: fs)
-            if lufs.isFinite {
-                // Cap the boost so a near-silent take doesn't turn into a wall of noise.
-                var gain = min(s.targetLUFS - lufs, 30)
-                if s.limiterEnabled {
-                    // The limiter shaves loudness off the peaks, so measure after it and top up toward the target.
-                    // The top-up is capped at 6 dB: past that the limiter is squashing speech and it distorts,
-                    // so a very loud target lands as loud as it can go cleanly instead.
-                    let base = x, first = gain
-                    var prev: (gain: Double, lufs: Double)?
-                    for _ in 0..<8 {
-                        x = base
+        // Loudness and the limiter, last.
+        func level(_ x: inout [Float]) {
+            if s.loudnessEnabled {
+                let lufs = Loudness.integrated(x, fs: fs)
+                if lufs.isFinite {
+                    // Cap the boost so a near-silent take doesn't turn into a wall of noise.
+                    var gain = min(s.targetLUFS - lufs, 30)
+                    if s.limiterEnabled {
+                        // The limiter shaves loudness off the peaks, so measure after it and top up toward the target.
+                        // The top-up is capped at 6 dB: past that the limiter is squashing speech and it distorts,
+                        // so a very loud target lands as loud as it can go cleanly instead.
+                        let base = x, first = gain
+                        var prev: (gain: Double, lufs: Double)?
+                        for _ in 0..<8 {
+                            x = base
+                            DSP.applyGain(&x, db: gain)
+                            DSP.limit(&x, fs: fs, ceilingDb: s.ceilingDb, lookaheadMs: s.limiterLookaheadMs, releaseMs: s.limiterReleaseMs)
+                            let now = Loudness.integrated(x, fs: fs)
+                            let short = s.targetLUFS - now
+                            if abs(short) < 0.2 { break }
+                            // Secant step: the limiter gives back less than a dB per dB once it's working.
+                            var step = short
+                            if let prev, now - prev.lufs > 0.05 { step = short * (gain - prev.gain) / (now - prev.lufs) }
+                            prev = (gain, now)
+                            let next = min(gain + step, first + 6, 30)
+                            if next <= gain + 0.05 { break }
+                            gain = next
+                        }
+                        // Keep inter-sample peaks a little over the sample ceiling at most (the estimate reads ~0.1 dB low, so aim 0.35 over to stay ≤ ceiling + 0.5 dB).
+                        let tp = DSP.truePeakDb(x)
+                        if tp > s.ceilingDb + 0.35 { DSP.applyGain(&x, db: s.ceilingDb + 0.35 - tp) }
+                    } else {
                         DSP.applyGain(&x, db: gain)
-                        DSP.limit(&x, fs: fs, ceilingDb: s.ceilingDb, lookaheadMs: s.limiterLookaheadMs, releaseMs: s.limiterReleaseMs)
-                        let now = Loudness.integrated(x, fs: fs)
-                        let short = s.targetLUFS - now
-                        if abs(short) < 0.2 { break }
-                        // Secant step: the limiter gives back less than a dB per dB once it's working.
-                        var step = short
-                        if let prev, now - prev.lufs > 0.05 { step = short * (gain - prev.gain) / (now - prev.lufs) }
-                        prev = (gain, now)
-                        let next = min(gain + step, first + 6, 30)
-                        if next <= gain + 0.05 { break }
-                        gain = next
                     }
-                    // Keep inter-sample peaks a little over the sample ceiling at most (the estimate reads ~0.1 dB low, so aim 0.35 over to stay ≤ ceiling + 0.5 dB).
-                    let tp = DSP.truePeakDb(x)
-                    if tp > s.ceilingDb + 0.35 { DSP.applyGain(&x, db: s.ceilingDb + 0.35 - tp) }
-                } else {
-                    DSP.applyGain(&x, db: gain)
                 }
             }
+            if s.limiterEnabled {
+                if !s.loudnessEnabled {
+                    DSP.limit(&x, fs: fs, ceilingDb: s.ceilingDb, lookaheadMs: s.limiterLookaheadMs, releaseMs: s.limiterReleaseMs)
+                }
+            } else {
+                // Never write overs, even with the limiter off.
+                let p = DSP.peak(x)
+                if p > 1 { DSP.applyGain(&x, db: -DSP.gainToDb(p)) }
+            }
         }
-        if s.limiterEnabled {
-            try step(0.95, "Limiting")
-            if !s.loudnessEnabled {
-                DSP.limit(&x, fs: fs, ceilingDb: s.ceilingDb, lookaheadMs: s.limiterLookaheadMs, releaseMs: s.limiterReleaseMs)
+        // Studio: the tone is matched on the voice as it'll be heard, after compression (which brings the quieter,
+        // brighter consonants up against the vowels) and after the limiter (which shaves the loud, bass-heavy
+        // peaks). So: match, warm, room, level; measure the finished balance; aim off by what it missed; again.
+        if s.studioEnabled {
+            try step(0.86, "Studio tone")
+            let pre = x
+            let start = Studio.balance(pre, fs: fs)
+            let goal = Studio.goal(start, amount: s.studioTone)
+            var aim = goal
+            for pass in 0..<3 {
+                if pass > 0 { try step(0.86 + 0.03 * Double(pass), "Studio tone (\(pass + 1))") }
+                x = pre
+                if s.studioTone > 0.01 { Studio.matchTone(&x, fs: fs, goal: aim, start: start) }
+                Studio.warm(&x, fs: fs, amount: s.warmth)
+                if s.room > 0.01 { Studio.room(&x, fs: fs, amount: s.room) }
+                level(&x)
+                guard s.studioTone > 0.01 else { break }
+                let miss = zip(goal, Studio.balance(x, fs: fs)).map { $0 - $1 }
+                if miss.dropFirst().allSatisfy({ abs($0) < 0.75 }) || pass == 2 { break }
+                aim = zip(aim, miss).map { $0 + $1 }
             }
         } else {
-            // Never write overs, even with the limiter off.
-            let p = DSP.peak(x)
-            if p > 1 { DSP.applyGain(&x, db: -DSP.gainToDb(p)) }
+            try step(0.9, "Loudness")
+            level(&x)
         }
         try step(1, "Done")
         buf.samples = x

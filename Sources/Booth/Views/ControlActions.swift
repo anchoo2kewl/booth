@@ -91,6 +91,17 @@ enum ControlActions {
                 }
                 return ["jobs": Jobs.shared.list.map(\.summary)]
 
+            case "process":
+                // process the open project's takes with the app's own choices (preset, plosives, studio), as the
+                // Process button does; does nothing when they're already processed with exactly those
+                guard state.project != nil else { throw Control.ControlError(message: "no project open") }
+                guard state.recording == nil else { throw Control.ControlError(message: "recording") }
+                let preset = req["preset"] as? String ?? state.presetName
+                if state.alreadyProcessed(preset) { return ["processed": "already, with these settings"] }
+                state.process(presetName: preset)
+                while state.busy != nil { try await Task.sleep(nanoseconds: 200_000_000) }
+                return ["processed": state.message ?? "done", "stamped": state.alreadyProcessed(preset)]
+
             case "cancel_job":
                 guard let id = req["id"] as? String, let j = Jobs.shared.job(id) else { throw Control.ControlError(message: "no such job") }
                 j.cancel()

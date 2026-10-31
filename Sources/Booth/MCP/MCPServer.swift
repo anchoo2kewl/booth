@@ -119,14 +119,15 @@ enum MCPServer {
              generate{mood:calm|uplifting|tech|warm|pulse|ambient|piano|cinematic|inspiring|corporate|playful|lofi|chill|synthwave|\
              darktech|suspense|news,tempo,key,minor,seed,intensity,drums} (made here, fitted to the project) | \
              add{source:gen|path|openverse:<id>|ccmixter:<id>|archive:<id>|jamendo:<id> (from a search)|youtube:<url>, start, length} \
-             (youtube: that section of the video's sound, looped over the film) | mix{bed (LU vs voice, -20),gain (fixed dB),duck,attack, \
+             (youtube: that section of the video's sound, looped over the film) | mix{bed (LU the music sits under the voice while it speaks, as heard after ducking; -12; up to -2),band (extra dB the music's \
+             speech band ducks while the voice speaks, 6),master (finished mix LUFS, -14),gain (fixed dB),duck,attack, \
              release,dip,fade_in,fade_out,offset (s into the track),loop_length (s of it to loop; 0 = all),crossfade (s at each loop), \
              start_at,end_at (where in the film it plays; 0 = end),tone (dB, - darker + brighter),width (0 mono … 1.5 wide),loop} | \
              report (voice/bed/ducking/masking) | preview{from,to} (m4a to listen) | credits | remove.
              """, ["project": P, "action": S, "query": S, "provider": S, "by": B, "n": I, "mood": S, "tempo": N, "key": S, "minor": B, "seed": I,
                     "intensity": N, "drums": B, "source": S, "start": N, "length": N, "bed": N, "gain": N, "duck": N, "attack": N, "release": N,
                     "dip": N, "fade_in": N, "fade_out": N, "offset": N, "loop_length": N, "crossfade": N, "start_at": N, "end_at": N, "tone": N,
-                    "width": N, "loop": B, "from": N, "to": N], required: ["action"]),
+                    "width": N, "loop": B, "band": N, "master": N, "from": N, "to": N], required: ["action"]),
         tool("voice", "Booth takes. action transcribe (measure the read) | analyze | process (cleanup + mux; preset, settings {targetLUFS…}, output) | presets.",
              ["project": P, "action": S, "preset": S, "settings": O, "output": S, "which": S], required: ["action"]),
         tool("script_file", "Lines as a file. action save (linked .md) | export{path .md/.srt/.vtt/.txt} | list{dir}.",
@@ -138,11 +139,12 @@ enum MCPServer {
              shot:id|null, seek, play, zoom:px/s|"fit", view:camera|free, auto_key, library} (Board editor UI; opens the project in Board; \
              replies with its state: selection, playhead, camera, view, auto-key) | board_debug{snapshot:path.png} \
              | render{project} (queue a Board picture render in the app) | jobs{id?} (renders and exports: status, progress, \
-             seconds left) | cancel_job{id}.
+             seconds left) | cancel_job{id} | process{preset?} (process the open project's takes with the app's own choices: \
+             plosives, studio sound; nothing when already processed with exactly those).
              """, ["action": S, "project": S, "id": S, "mode": S, "t": N, "line": I, "kind": S, "source": S, "window": S, "mic": B, "camera": B,
                    "system_audio": B, "countdown": B, "new_project": B, "select": ["description": "element id, [ids] or null"], "shot": S,
                    "seek": N, "play": B, "zoom": ["description": "timeline px per second, or \"fit\""], "view": S, "auto_key": B, "library": B,
-                   "snapshot": S], required: ["action"]),
+                   "snapshot": S, "preset": S], required: ["action"]),
     ]
 
     static func tool(_ name: String, _ desc: String, _ props: [String: Any], required: [String] = []) -> [String: Any] {
@@ -793,9 +795,7 @@ enum MCPServer {
             try AudioIO.save(out, to: p.processedURL, format: .pcm24)
             // the same stamp the app writes, so it knows these takes are already processed with these settings
             let take = ((try? FileManager.default.attributesOfItem(atPath: p.compositeURL.path))?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-            if let d = try? JSONEncoder().encode(settings) {
-                try? ("\(preset.name)|\(take)|" + String(decoding: d, as: UTF8.self)).write(to: p.processedURL.appendingPathExtension("settings"), atomically: true, encoding: .utf8)
-            }
+            try? ("\(preset.name)|\(take)|" + settings.signatureJSON).write(to: p.processedURL.appendingPathExtension("settings"), atomically: true, encoding: .utf8)
             p.preset = preset.name
             try ProjectStore.save(p)
             let an = Analysis.of(out)

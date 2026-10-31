@@ -19,13 +19,13 @@ struct FinishedMix {
 
 extension AudioFinishing {
     /// The finished stereo soundtrack: `voice` levelled and centred, `music` (stereo) trimmed or looped to length,
-    /// dipped around 3 kHz, set against the voice (auto-balance or a fixed gain), faded, ducked; the result kept at
-    /// the voice's loudness, master fades, and a −1 dBTP peak guard.
+    /// dipped around 3 kHz, faded, ducked (and its speech band ducked further while the voice speaks), set against
+    /// the voice as heard (auto-balance or a fixed gain); the whole mix brought to the master loudness, master
+    /// fades, and a −1 dBTP peak guard.
     static func mix(voice: AudioBuffer, music: StereoBuffer?, settings s: FinishSettings) throws -> FinishedMix {
         var v = voice
         let fs = voice.sampleRate
-        // Loudness as heard (the voice in both channels), which the finished mix keeps.
-        let target = MusicLevels.integrated(voice.samples, voice.samples, fs: fs)
+        let target = s.masterLUFS
         if s.leveler.enabled { v = try LevelerEffect(settings: s.leveler).process(v) }
         let n = v.samples.count
         var L = v.samples, R = v.samples
@@ -49,22 +49,32 @@ extension AudioFinishing {
                 Biquad.peak(fs: fs, f: 3000, gainDb: s.music.voiceDipDb, q: 0.9).process(&mL)
                 Biquad.peak(fs: fs, f: 3000, gainDb: s.music.voiceDipDb, q: 0.9).process(&mR)
             }
+            // the bed's own loudness before ducking (at unity; the gain is added below)
+            let b0 = MusicLevels.integrated(mL, mR, fs: fs)
+            if s.music.duck.enabled {
+                let blocks = n / max(1, Int(0.01 * fs)) + 1
+                let g = Ducker.gain(voice: v.samples, fs: fs, s: s.music.duck, blocks: blocks)
+                mL = g.applied(to: mL); mR = g.applied(to: mR)
+                if s.music.duck.speechBandDb > 0.1 {
+                    var band = s.music.duck
+                    band.depthDb = s.music.duck.speechBandDb
+                    let gb = Ducker.gain(voice: v.samples, fs: fs, s: band, blocks: blocks)
+                    MusicMix.duckSpeechBand(&mL, gain: gb, fs: fs)
+                    MusicMix.duckSpeechBand(&mR, gain: gb, fs: fs)
+                }
+            }
+            // ducking doesn't depend on the music's level, so the gain can be set from the music as it'll be heard
             bedGain = s.music.autoBalance ? MusicMix.autoGain(voice: v.samples, musicL: mL, musicR: mR, fs: fs, bedDb: s.music.bedDb)
                                           : s.music.gainDb
             DSP.applyGain(&mL, db: bedGain); DSP.applyGain(&mR, db: bedGain)
-            let b = MusicLevels.integrated(mL, mR, fs: fs)
-            bedLUFS = b.isFinite ? b : nil
-            if s.music.duck.enabled {
-                let g = Ducker.gain(voice: v.samples, fs: fs, s: s.music.duck, blocks: n / max(1, Int(0.01 * fs)) + 1)
-                mL = g.applied(to: mL); mR = g.applied(to: mR)
-            }
+            bedLUFS = b0.isFinite ? b0 + bedGain : nil
             for i in 0..<n { L[i] += mL[i]; R[i] += mR[i] }
         }
         var vOut = v.samples
         if target.isFinite {
             let now = MusicLevels.integrated(L, R, fs: fs)
             if now.isFinite {
-                let g = max(-12, min(12, target - now))
+                let g = max(-24, min(24, target - now))
                 DSP.applyGain(&L, db: g); DSP.applyGain(&R, db: g)
                 DSP.applyGain(&mL, db: g); DSP.applyGain(&mR, db: g)
                 DSP.applyGain(&vOut, db: g)
@@ -92,7 +102,6 @@ extension AudioFinishing {
     /// Finish a project's soundtrack in stereo (the voice duplicated when finishing doesn't touch audio).
     static func finishStereo(_ voice: AudioBuffer, project p: Project) throws -> StereoBuffer {
         let s = FinishSettings.of(p)
-        guard s.touchesAudio else { return StereoBuffer(mono: voice) }
         return try mix(voice: voice, music: try musicStereo(p, settings: s, rate: voice.sampleRate), settings: s).out
     }
 }
@@ -171,11 +180,33 @@ enum MusicMix {
         return MusicLevels.integrated(x, x, fs: fs)
     }
 
-    /// Gain that puts the bed `bedDb` LU under the voice's speaking loudness.
+    /// Gain that puts the music (as it'll be heard, ducked) `bedDb` LU under the voice while it speaks. With no
+    /// speech, against the voice's loudness overall.
     static func autoGain(voice: [Float], musicL: [Float], musicR: [Float], fs: Double, bedDb: Double) -> Double {
-        let v = speechLoudness(voice, fs: fs), m = MusicLevels.integrated(musicL, musicR, fs: fs)
+        let hop = max(1, Int(0.01 * fs))
+        let act = Ducker.activity(voice, fs: fs, hold: 0)
+        var vx: [Float] = [], lx: [Float] = [], rx: [Float] = []
+        for (i, on) in act.enumerated() where on {
+            let a = i * hop, b = min(voice.count, musicL.count, a + hop)
+            if a < b { vx.append(contentsOf: voice[a..<b]); lx.append(contentsOf: musicL[a..<b]); rx.append(contentsOf: musicR[a..<b]) }
+        }
+        var v = MusicLevels.integrated(vx, vx, fs: fs), m = MusicLevels.integrated(lx, rx, fs: fs)
+        if !v.isFinite || !m.isFinite { v = MusicLevels.integrated(voice, voice, fs: fs); m = MusicLevels.integrated(musicL, musicR, fs: fs) }
         guard v.isFinite, m.isFinite else { return -20 }
-        return max(-60, min(20, v + bedDb - m))
+        return max(-60, min(30, v + bedDb - m))
+    }
+
+    /// Duck only the music's speech band (300 Hz–4 kHz) by `gain`: the band is split off without phase shift
+    /// (filtered forward and back), so what's left adds back exactly where the gain is 0 dB.
+    static func duckSpeechBand(_ x: inout [Float], gain: BlockGain, fs: Double) {
+        var band = x
+        for _ in 0..<2 {
+            Biquad.highPass(fs: fs, f: 300, q: 0.7).process(&band)
+            Biquad.lowPass(fs: fs, f: 4000, q: 0.7).process(&band)
+            band.reverse()
+        }
+        let ducked = gain.applied(to: band)
+        for i in 0..<min(x.count, band.count) { x[i] += ducked[i] - band[i] }
     }
 
     static func report(_ fm: FinishedMix, settings s: FinishSettings) -> MixReport {
@@ -245,8 +276,8 @@ enum MusicMix {
         var notes: [String] = []
         let masking = (margin ?? 99) < 12
         if masking { notes.append("music competes with the voice in the speech band: lower the bed or duck deeper") }
-        if let b = bed, let v = voiceLUFS, b - v > -12 { notes.append("the bed is loud for a voice-over (under −12 LU is typical)") }
-        if let b = bed, let v = voiceLUFS, b - v < -30 { notes.append("the bed is barely audible") }
+        if let u = under, let v = voiceLUFS, v - u < 7 { notes.append("the music is close to the voice while it speaks (8–16 LU under is typical)") }
+        if let u = under, let v = voiceLUFS, v - u > 26 { notes.append("the music is barely audible under the voice") }
         if tp > -0.9 { notes.append("true peak over −1 dBTP") }
         if !hasMusic { notes.append("no music in the project") }
         return MixReport(voiceLUFS: voiceLUFS, musicBedLUFS: bed, musicUnderSpeechLUFS: under, musicInGapsLUFS: gaps,
@@ -301,6 +332,28 @@ enum MusicMix {
         for f in (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [] where f.lastPathComponent.hasPrefix("bed-") { try? FileManager.default.removeItem(at: f) }
         try MusicIO.saveWAV(StereoBuffer(left: fm.musicL, right: fm.musicR, sampleRate: rate), to: url, format: .float32)
         return url
+    }
+
+    /// What Booth plays back: the finished mix over the take at `voice` (master level, leveler, fades, and the music
+    /// when `music`), so playback sounds like the export and the music is balanced against the take that plays.
+    /// Cached in the project's previews folder per settings and take.
+    static func playbackMix(_ p: Project, voice url: URL, music: Bool) throws -> URL {
+        var s = FinishSettings.of(p)
+        if !music { s.music.sourceID = nil }
+        let src = s.music.sourceID.flatMap { p.timeline.source($0) }
+        let mtime = ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let key = "\((try? JSONEncoder().encode(s)).map { String(decoding: $0, as: UTF8.self) } ?? "")|\(url.path)|\(mtime)|\(src?.path ?? "")|\(p.videoDuration)"
+        let dir = p.dir.appendingPathComponent("previews", isDirectory: true)
+        let out = dir.appendingPathComponent(String(format: "play-%08x.wav", UInt32(truncatingIfNeeded: key.utf8.reduce(5381) { ($0 << 5) &+ $0 &+ Int($1) })))
+        if FileManager.default.fileExists(atPath: out.path) { return out }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let rate = 48000.0
+        let voice = AudioIO.resample(try AudioIO.load(url), to: rate)
+        let fm = try AudioFinishing.mix(voice: voice, music: try AudioFinishing.musicStereo(p, settings: s, rate: rate), settings: s)
+        for f in (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        where f.lastPathComponent.hasPrefix("play-") || f.lastPathComponent.hasPrefix("bed-") { try? FileManager.default.removeItem(at: f) }
+        try MusicIO.saveWAV(fm.out, to: out, format: .float32)
+        return out
     }
 
     /// A short listen: the finished mix from `from` to `to` as an AAC file in the project's previews folder.

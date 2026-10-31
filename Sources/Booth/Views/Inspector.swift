@@ -160,6 +160,16 @@ struct Inspector: View {
                 LabeledSlider("Pop reduction", value: $state.plosiveAmount, range: 4...24, format: "%.0f dB")
                 LabeledSlider("Catch milder pops", value: $state.plosiveSensitivity, range: 0...1, format: "%.2f")
             }
+            Toggle("Studio sound", isOn: $state.studio)
+                .help("Tone matched to a finished broadcast voice-over (any mic and room lands in the same place), a little warmth, and an optional small room")
+            if state.studio {
+                LabeledSlider("Studio tone", value: $state.studioTone, range: 0...1, format: "%.0f%%", scale: 100)
+                    .help("How far your voice's tone moves toward a broadcast voice-over: fuller low mids, clearer 1–2 kHz, a smoother top")
+                LabeledSlider("Warmth", value: $state.warmth, range: 0...1, format: "%.0f%%", scale: 100)
+                    .help("Gentle saturation: denser and warmer, like an analogue chain")
+                LabeledSlider("Room", value: $state.room, range: 0...1, format: "%.0f%%", scale: 100)
+                    .help("A small, short room under the voice (0 = dry; around 20–30% is felt more than heard)")
+            }
             OutputLoudness()
             if p.processedIsCurrent, let l = state.processedLevel {
                 Text(String(format: "Processed: %.1f LUFS · peak %.1f dBFS", l.lufs, l.peakDb))

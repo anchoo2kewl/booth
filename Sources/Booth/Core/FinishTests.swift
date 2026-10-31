@@ -343,7 +343,9 @@ enum FinishTests {
         let lufs = Loudness.integrated(left, fs: 48000), tp = DSP.truePeakDb(left)
         info("burned export audio: \(f(lufs, 1)) LUFS (voice alone \(f(voiceLUFS, 1))), true peak \(f(tp, 1)) dBTP")
         check(tp <= -0.5, "finished mix stays near −1 dBTP after AAC (\(f(tp, 2)))")
-        check(abs(lufs - voiceLUFS) < 1.5, "finishing keeps the voice chain's loudness (\(f(lufs, 1)) vs \(f(voiceLUFS, 1)) LUFS)")
+        // the finished mix is at the master loudness as heard in both channels (one channel of it reads 3 dB less)
+        let master = FinishSettings.of(p).masterLUFS
+        check(abs(lufs + 3.01 - master) < 1.5, "finished mix at the master loudness (\(f(lufs + 3.01, 1)) vs \(f(master, 1)) LUFS)")
     }
 
     /// One frame of a movie, as a PNG.

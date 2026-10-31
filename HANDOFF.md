@@ -18,6 +18,27 @@
 3. ciso-ep1 script: the user is reading the third rewrite (natural-speech version); save to the .md when approved, then do episodes 2–8 in the same style.
 4. Later items in docs/ROADMAP.md. Publishing to GitHub needs the user's go-ahead.
 
+## Done 2026-10-31 (late night): mix as heard, master, studio sound, 4K
+- **Music balance is what's heard**: `bedDb` (stored as `underVoiceDb`) is how far under the voice the music sits
+  *while it speaks, after ducking* (default −12; the user found ~−10 balanced; the old pre-duck −15 was ~21 LU under).
+  Older projects' `bedDb` isn't read (they get the default). Ducking also dips the music's speech band
+  (`duck.speechBandDb`, 6 dB) so the music stays full without covering words.
+- **Master** (`FinishSettings.masterLUFS`, −14): the finished mix's loudness (stereo, as heard); every export and
+  Booth playback use it. Booth's bar has Voice⟷Music and Master sliders; the Finish panel has both plus "Make room
+  for words". CLI/MCP `music mix bed= band= master=`.
+- **Playback = export**: Booth plays the finished mix (previews/play-*.wav) built from whichever take is playing, so the
+  balance follows the take (processed or raw) and the master level; recording and punch-ins still play the bare take.
+- **Studio sound** (Audio/Studio.swift, on by default): the take's speech is EQ'd octave by octave toward a finished
+  broadcast voice-over's balance (studio tone 80%), aimed at the result *after* compression and the limiter (both
+  shift the balance; it measures, re-aims, up to 3 passes); warmth (gentle saturation, 30%); optional small room (0).
+  `studio-test [take.wav…]` checks the measurement and the match and prints a take's balance against the target.
+- Process guard: the stamp no longer includes EQ band ids (new every launch) and sorts keys, so "Processed ✓" holds
+  across launches. Control/MCP `app process{preset?}` runs the app's own Process (with the user's plosive/studio choices).
+- **4K pictures**: Board renders the film at the chosen resolution (toolbar menu 1080p/1440p/4K; `board resolution
+  <project> 4k`); it's drawn at 4K, not enlarged. Changing it makes the picture stale. Render bitrate capped at 60 Mbps.
+- ciso-ep1: the Shield is now AI Agent Shield's logo (kit assets shield-logo[-stop], shield-ripple[-stop]): blue
+  shield-shaped ripples as actions pass, the shield turns red on the block.
+
 ## Done 2026-10-31 (night): music, lots of it
 - 17 generated styles (12 new as recipes over the 5 arrangements: ambient, piano, cinematic, inspiring, corporate,
   playful, lo-fi, chill, synthwave, dark tech, suspense, newsroom).

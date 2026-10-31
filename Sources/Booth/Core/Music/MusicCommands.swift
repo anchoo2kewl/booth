@@ -60,7 +60,7 @@ enum MusicAPI {
     static func settingsBrief(_ m: MusicSettings) -> [String: Any] {
         [
             "auto": m.autoBalance, "bed": r1(m.bedDb), "gain": r1(m.gainDb), "duck": m.duck.enabled ? r1(m.duck.depthDb) : 0,
-            "attack": r1(m.duck.attack), "release": r1(m.duck.release), "dip": r1(m.voiceDipDb), "fade_in": r1(m.fadeIn),
+            "band": m.duck.enabled ? r1(m.duck.speechBandDb) : 0, "attack": r1(m.duck.attack), "release": r1(m.duck.release), "dip": r1(m.voiceDipDb), "fade_in": r1(m.fadeIn),
             "fade_out": r1(m.fadeOut), "offset": r1(m.startOffset), "loop": m.loop, "bpm": r1(m.bpm),
             "loop_length": r1(m.loopLength), "crossfade": r1(m.loopCrossfade), "start_at": r1(m.startAt), "end_at": r1(m.endAt),
             "tone": r1(m.toneDb), "width": r1(m.width), "youtube": m.youtube.map { "\($0.title) @\(Int($0.start)) s +\(Int($0.length)) s" } ?? NSNull(),
@@ -148,7 +148,8 @@ enum MusicAPI {
             var s = FinishSettings.of(p)
             var m = s.music
             if let v = bool(a, "auto") { m.autoBalance = v }
-            if let v = double(a, "bed") { m.bedDb = max(-40, min(-4, v)) }
+            if let v = double(a, "bed") { m.bedDb = max(-30, min(-2, v)) }
+            if let v = double(a, "band") { m.duck.speechBandDb = max(0, min(12, v)) }
             if let v = double(a, "gain") { m.gainDb = v; if a["auto"] == nil { m.autoBalance = false } }
             if let v = double(a, "duck") { m.duck.enabled = v > 0; if v > 0 { m.duck.depthDb = min(24, v) } }
             if let v = double(a, "attack") { m.duck.attack = v }
@@ -166,9 +167,12 @@ enum MusicAPI {
             if let v = double(a, "tone") { m.toneDb = max(-9, min(4, v)) }
             if let v = double(a, "width") { m.width = max(0, min(1.5, v)) }
             s.music = m
+            if let v = double(a, "master") { s.masterLUFS = min(max(v, FinishSettings.masterRange.lowerBound), FinishSettings.masterRange.upperBound) }
             FinishSettings.save(s, to: &p)
             try ProjectStore.save(p)
-            return settingsBrief(m)
+            var o = settingsBrief(m)
+            o["master"] = r1(s.masterLUFS)
+            return o
         case "report":
             let p = try load(a["project"])
             let r = try MusicMix.report(p)

@@ -28,6 +28,21 @@ struct DuckSettings: Codable, Hashable {
     var release = 0.8
     /// The duck holds this long after the voice stops, so short pauses don't pump the music.
     var hold = 0.35
+    /// While the voice speaks, the music's speech band (300 Hz–4 kHz) goes down this much more, dB, so the music
+    /// can stay full (its lows and highs) without covering words; 0 = off.
+    var speechBandDb = 6.0
+
+    init() {}
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        let z = DuckSettings()
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? z.enabled
+        depthDb = try c.decodeIfPresent(Double.self, forKey: .depthDb) ?? z.depthDb
+        attack = try c.decodeIfPresent(Double.self, forKey: .attack) ?? z.attack
+        release = try c.decodeIfPresent(Double.self, forKey: .release) ?? z.release
+        hold = try c.decodeIfPresent(Double.self, forKey: .hold) ?? z.hold
+        speechBandDb = try c.decodeIfPresent(Double.self, forKey: .speechBandDb) ?? z.speechBandDb
+    }
 }
 
 struct MusicSettings: Codable, Hashable {
@@ -35,9 +50,11 @@ struct MusicSettings: Codable, Hashable {
     var sourceID: String?
     /// Gain on the music file, dB, when `autoBalance` is off.
     var gainDb = -20.0
-    /// Set the bed from the voice: the music sits `bedDb` LU under the voice's loudness while speaking (MusicMix).
+    /// Set the bed from the voice (MusicMix): while the voice speaks, the music as heard (ducked) sits `bedDb` LU
+    /// under it; in the pauses it comes back up by the duck's depth. Stored as "underVoiceDb": an older project's
+    /// "bedDb" meant the bed before ducking, so it isn't read (it gets this default, a level people find balanced).
     var autoBalance = true
-    var bedDb = -20.0
+    var bedDb = -12.0
     /// A gentle dip on the music in the voice's presence band (around 3 kHz), dB; 0 = off.
     var voiceDipDb = -3.0
     /// Seconds into the music file to start from.
@@ -63,6 +80,11 @@ struct MusicSettings: Codable, Hashable {
     var width = 1.0
     /// Where a YouTube snippet came from (shown with the music and in credits).
     var youtube: YouTubeClip?
+
+    enum CodingKeys: String, CodingKey {
+        case sourceID, gainDb, autoBalance, bedDb = "underVoiceDb", voiceDipDb, startOffset, loop, fadeIn, fadeOut, duck, generated, bpm
+        case loopLength, loopCrossfade, startAt, endAt, toneDb, width, youtube
+    }
 
     init() {}
     // Projects saved before a setting existed keep working (each falls back to its default).
@@ -105,6 +127,10 @@ struct FinishSettings: Codable, Hashable {
     var fadeIn = 0.0
     var fadeOut = 0.0
     var music = MusicSettings()
+    /// The finished mix's loudness, LUFS (−14 is what YouTube and most platforms play at); the peak guard keeps it
+    /// under −1 dBTP.
+    var masterLUFS = -14.0
+    static let masterRange = -24.0 ... -9.0
     enum CaptionSource: String, Codable, CaseIterable { case script, transcript }
     var captionSource = CaptionSource.transcript
     var captionStyle = CaptionStyle()
@@ -112,8 +138,6 @@ struct FinishSettings: Codable, Hashable {
 
     static let documentKey = "finish"
 
-    /// Whether finishing changes the soundtrack at all (so callers can skip it).
-    var touchesAudio: Bool { leveler.enabled || fadeIn > 0 || fadeOut > 0 || music.sourceID != nil }
 
     static func of(_ p: Project) -> FinishSettings {
         Lenient.decode(p.documents?[documentKey], default: FinishSettings())
@@ -308,7 +332,6 @@ enum AudioFinishing {
     /// Finish a project's soundtrack (no-op when nothing in its finish settings touches audio).
     static func finish(_ voice: AudioBuffer, project p: Project) throws -> AudioBuffer {
         let s = FinishSettings.of(p)
-        guard s.touchesAudio else { return voice }
         return try finish(voice: voice, music: try music(p, settings: s, rate: voice.sampleRate), settings: s)
     }
 

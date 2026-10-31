@@ -61,6 +61,20 @@ enum MusicTests {
         let dark = try AudioFinishing.mix(voice: voice, music: noise, settings: st)
         let hf = { (x: [Float]) -> Float in zip(x.dropFirst(), x).map { abs($0 - $1) }.reduce(0, +) }
         check(hf(dark.musicL) < hf(m.musicL) * 0.85, "tone −8 dB is darker")
+        // the balance is what's heard: music `bedDb` under the voice while it speaks (after ducking), and the mix at
+        // the master loudness
+        var sp = FinishSettings()
+        sp.music.bedDb = -10
+        let talk = AudioBuffer(samples: (0..<Int(fs * 12)).map { i in
+            let t = Double(i) / fs
+            return Int(t / 1.5) % 2 == 0 ? Float(sin(t * 2 * .pi * 180) * 0.25 + Double.random(in: -0.08...0.08)) : 0
+        }, sampleRate: fs)
+        let rep = MusicMix.report(try AudioFinishing.mix(voice: talk, music: noise, settings: sp), settings: sp)
+        check(abs((rep.voiceOverMusic ?? 0) - 10) < 1.5, String(format: "music sits 10 LU under the voice while it speaks (%.1f)", rep.voiceOverMusic ?? .nan))
+        check(abs(rep.mixLUFS + 14) < 0.5, String(format: "master −14 LUFS (%.1f)", rep.mixLUFS))
+        sp.masterLUFS = -20
+        let quiet = MusicMix.report(try AudioFinishing.mix(voice: talk, music: noise, settings: sp), settings: sp)
+        check(abs(quiet.mixLUFS + 20) < 0.5 && abs((quiet.voiceOverMusic ?? 0) - 10) < 1.5, String(format: "master −20 LUFS keeps the balance (%.1f LUFS, %.1f LU)", quiet.mixLUFS, quiet.voiceOverMusic ?? .nan))
         // every style renders clean
         var bad: [String] = []
         for mood in MusicMood.allCases {

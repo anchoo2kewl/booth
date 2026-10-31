@@ -54,6 +54,13 @@ struct ChainSettings: Codable, Equatable {
     var eqEnabled = true
     var eq: [EQBand] = ChainSettings.sm57EQ
 
+    /// Studio (see Studio): the take's tone EQ'd toward a finished broadcast voice-over (`studioTone` 0…1 is how
+    /// far), gentle saturation (`warmth`), and a small room under the voice (`room`, 0 = dry).
+    var studioEnabled = true
+    var studioTone = 0.8
+    var warmth = 0.3
+    var room = 0.0
+
     var deessEnabled = true
     var deessFreq = 6000.0
     var deessThresholdDb = -30.0
@@ -100,6 +107,16 @@ struct ChainSettings: Codable, Equatable {
             }
         }
         return try JSONDecoder().decode(ChainSettings.self, from: JSONSerialization.data(withJSONObject: dict))
+    }
+
+    /// The settings as JSON for a "processed with exactly these" stamp: EQ bands' ids are new on every launch, so
+    /// they're left out.
+    var signatureJSON: String {
+        var c = self
+        c.eq = c.eq.map { var b = $0; b.id = UUID(uuid: UUID_NULL); return b }
+        let e = JSONEncoder()
+        e.outputFormatting = .sortedKeys    // the same settings always read the same
+        return (try? e.encode(c)).map { String(decoding: $0, as: UTF8.self) } ?? ""
     }
 
     var jsonObject: [String: Any] {
@@ -157,14 +174,14 @@ struct Preset: Identifiable, Hashable {
         }()),
         Preset(name: "Clean only", summary: "Denoise + loudness (-14 LUFS), no colouring", settings: {
             var s = ChainSettings()
-            s.eqEnabled = false; s.deessEnabled = false; s.compEnabled = false
+            s.eqEnabled = false; s.deessEnabled = false; s.compEnabled = false; s.studioEnabled = false
             return s
         }()),
         Preset(name: "Raw", summary: "Bypass everything except format conversion", settings: {
             var s = ChainSettings()
             s.autoGainEnabled = false; s.toneRemovalEnabled = false; s.enhancer = .off; s.gateEnabled = false
             s.hpfEnabled = false; s.denoiseEnabled = false; s.eqEnabled = false
-            s.deessEnabled = false; s.compEnabled = false; s.loudnessEnabled = false; s.limiterEnabled = false
+            s.deessEnabled = false; s.compEnabled = false; s.loudnessEnabled = false; s.limiterEnabled = false; s.studioEnabled = false
             return s
         }()),
     ]
