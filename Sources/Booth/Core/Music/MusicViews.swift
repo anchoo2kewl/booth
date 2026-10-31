@@ -209,7 +209,8 @@ struct MusicSection: View {
         Toggle("Balance against the voice", isOn: bind(\.music.autoBalance))
             .help("Sets the music from the voice's loudness while speaking, so it sits the same way in every project")
         if s.music.autoBalance {
-            LabeledSlider("Music under voice", value: bind(\.music.bedDb), range: -32 ... -10, format: "%.0f LU")
+            LabeledSlider("Music under voice", value: bind(\.music.bedDb), range: -32 ... -4, format: "%.0f LU")
+                .help("Higher = louder music")
         } else {
             LabeledSlider("Music level", value: bind(\.music.gainDb), range: -40 ... -6, format: "%.0f dB")
         }
@@ -340,9 +341,10 @@ struct MusicSection: View {
 
     @ViewBuilder private var youtube: some View {
         TextField("YouTube link", text: $model.ytURL)
+            .onAppear { if let d = state.project?.videoDuration, d > 0, model.ytLength == 45 { model.ytLength = min(600, d.rounded(.up)) } }
         HStack {
             TextField("Start (m:ss)", text: $model.ytStart).frame(width: 90)
-            LabeledSlider("Length", value: $model.ytLength, range: 4...300, format: "%.0f s")
+            LabeledSlider("Length", value: $model.ytLength, range: 4...600, format: "%.0f s")
         }
         HStack {
             Spacer()
@@ -354,7 +356,7 @@ struct MusicSection: View {
             .disabled(model.ytURL.isEmpty || state.project == nil || state.busy != nil || YouTubeMusic.tool == nil)
         }
         Text(YouTubeMusic.tool == nil ? "Needs yt-dlp (brew install yt-dlp)." :
-             "That section of the video's sound loops for the whole film, crossfaded at each repeat. Use only music you have the rights to; the source is kept as a credit.")
+             "That section of the video's sound plays under the film; if the film is longer, it loops with a crossfade at each repeat. Length starts at the film's length. Use only music you have the rights to; the source is kept as a credit.")
             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 }

@@ -120,7 +120,7 @@ enum MusicAPI {
             if src.hasPrefix("youtube:") || src.contains("youtube.com/") || src.contains("youtu.be/") {
                 // a section of a YouTube video, looped under the film: start, length (seconds)
                 let link = src.hasPrefix("youtube:") ? String(src.dropFirst("youtube:".count)) : src
-                let start = double(a, "start") ?? 0, length = double(a, "length") ?? 45
+                let start = double(a, "start") ?? 0, length = double(a, "length") ?? max(45, p.videoDuration.rounded(.up))
                 try Blocking.run { try await MusicMix.useYouTube(link, start: start, length: length, in: &p) }
                 try ProjectStore.save(p)
                 let m = FinishSettings.of(p).music
@@ -148,7 +148,7 @@ enum MusicAPI {
             var s = FinishSettings.of(p)
             var m = s.music
             if let v = bool(a, "auto") { m.autoBalance = v }
-            if let v = double(a, "bed") { m.bedDb = max(-40, min(-6, v)) }
+            if let v = double(a, "bed") { m.bedDb = max(-40, min(-4, v)) }
             if let v = double(a, "gain") { m.gainDb = v; if a["auto"] == nil { m.autoBalance = false } }
             if let v = double(a, "duck") { m.duck.enabled = v > 0; if v > 0 { m.duck.depthDb = min(24, v) } }
             if let v = double(a, "attack") { m.duck.attack = v }

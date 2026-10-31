@@ -81,6 +81,8 @@ struct TransportBar: View {
                     .toggleStyle(.button)
                     .disabled(state.recording != nil)
                     .help(state.recording != nil ? "Recording is always without music" : "Play back with the music under your take, as it'll be mixed (recording never plays it)")
+                MusicLevelSlider()
+                    .disabled(state.recording != nil)
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 9)
@@ -258,5 +260,22 @@ struct FitBadge: View {
             .background(color.opacity(0.18), in: Capsule())
             .foregroundStyle(color)
             .help(fit.note)
+    }
+}
+
+/// Voice ⟷ music balance: how far under the voice the music sits (auto-balance against the voice), as one slider.
+struct MusicLevelSlider: View {
+    @EnvironmentObject var state: AppState
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "person.wave.2").foregroundStyle(.secondary).help("Voice")
+            Slider(value: Binding(get: { state.finish.music.autoBalance ? state.finish.music.bedDb : -20 },
+                                  set: { v in state.updateFinish { $0.music.autoBalance = true; $0.music.bedDb = (v * 2).rounded() / 2 } }),
+                   in: -32 ... -4)
+                .frame(width: 120)
+            Image(systemName: "music.note").foregroundStyle(.secondary).help("Music")
+            Text(String(format: "%.0f", state.finish.music.bedDb)).font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 24)
+        }
+        .help("Music level: right for louder music. It's set against your voice (LU under it while you speak), so it holds across takes; playback updates when you let go")
     }
 }
