@@ -62,6 +62,8 @@ enum MusicAPI {
             "auto": m.autoBalance, "bed": r1(m.bedDb), "gain": r1(m.gainDb), "duck": m.duck.enabled ? r1(m.duck.depthDb) : 0,
             "attack": r1(m.duck.attack), "release": r1(m.duck.release), "dip": r1(m.voiceDipDb), "fade_in": r1(m.fadeIn),
             "fade_out": r1(m.fadeOut), "offset": r1(m.startOffset), "loop": m.loop, "bpm": r1(m.bpm),
+            "loop_length": r1(m.loopLength), "crossfade": r1(m.loopCrossfade), "start_at": r1(m.startAt), "end_at": r1(m.endAt),
+            "tone": r1(m.toneDb), "width": r1(m.width), "youtube": m.youtube.map { "\($0.title) @\(Int($0.start)) s +\(Int($0.length)) s" } ?? NSNull(),
             "generated": m.generated.map { $0.summary } ?? NSNull(),
         ]
     }
@@ -73,10 +75,21 @@ enum MusicAPI {
             guard let q = a["query"] as? String ?? a["q"] as? String else { throw APIError.missing("query") }
             let by = bool(a, "allow_attribution") ?? bool(a, "by") ?? false
             let n = Int(double(a, "n") ?? 8)
-            let hits = try Blocking.run {
-                try await Openverse.search(q, allowAttribution: by, minDuration: double(a, "min") ?? 20, maxDuration: double(a, "max"), count: n)
+            // provider: openverse (default) | ccmixter | archive | jamendo | all
+            let which = (a["provider"] as? String ?? "openverse").lowercased()
+            let providers = which == "all" ? MusicProvider.allCases.filter { $0 != .jamendo || MusicProvider.jamendoClientID != nil }
+                                           : [MusicProvider(rawValue: which) ?? .openverse]
+            let hits = try Blocking.run { () async throws -> [MusicHit] in
+                var out: [MusicHit] = []
+                for pr in providers {
+                    if pr == .openverse {
+                        out += try await Openverse.search(q, allowAttribution: by, minDuration: double(a, "min") ?? 20, maxDuration: double(a, "max"), count: n)
+                    } else if let h = try? await pr.search(q, allowAttribution: by, count: n) { out += h }
+                }
+                return out
             }
-            return ["cols": "id, licence, seconds, title, creator, source",
+            MusicLibrary.rememberHits(hits)
+            return ["cols": "id (add source <source>:<id>), licence, seconds, title, creator, source",
                     "rows": hits.map { [$0.id, $0.license, r1($0.duration), String($0.title.prefix(60)), $0.creator ?? "", $0.source] }]
         case "library":
             let dirs = (a["folders"] as? [String])?.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
@@ -104,8 +117,22 @@ enum MusicAPI {
             if src == "gen" || src == "generate" {
                 return try call("generate", a)
             }
+            if src.hasPrefix("youtube:") || src.contains("youtube.com/") || src.contains("youtu.be/") {
+                // a section of a YouTube video, looped under the film: start, length (seconds)
+                let link = src.hasPrefix("youtube:") ? String(src.dropFirst("youtube:".count)) : src
+                let start = double(a, "start") ?? 0, length = double(a, "length") ?? 45
+                try Blocking.run { try await MusicMix.useYouTube(link, start: start, length: length, in: &p) }
+                try ProjectStore.save(p)
+                let m = FinishSettings.of(p).music
+                return ["music": m.youtube?.title ?? "", "section": "\(r1(m.youtube?.start)) + \(r1(m.youtube?.length)) s, looped",
+                        "credit": p.credits.first { $0.role == "music" }?.attribution ?? NSNull()]
+            }
             var url: URL
-            if src.hasPrefix("openverse:") {
+            if let colon = src.firstIndex(of: ":"), let pr = MusicProvider(rawValue: String(src[..<colon])), pr != .openverse,
+               let hit = MusicLibrary.rememberedHit(source: pr.rawValue, id: String(src[src.index(after: colon)...])) {
+                let by = bool(a, "allow_attribution") ?? bool(a, "by") ?? (hit.license == "by")
+                url = try Blocking.run { try await MusicLibrary.download(hit, allowAttribution: by) }
+            } else if src.hasPrefix("openverse:") {
                 let id = String(src.dropFirst("openverse:".count))
                 let by = bool(a, "allow_attribution") ?? bool(a, "by") ?? false
                 url = try Blocking.run { try await MusicLibrary.download(try await Openverse.track(id), allowAttribution: by) }
@@ -132,6 +159,12 @@ enum MusicAPI {
             if let v = double(a, "fade_out") ?? double(a, "fadeout") { m.fadeOut = v }
             if let v = double(a, "offset") { m.startOffset = max(0, v) }
             if let v = bool(a, "loop") { m.loop = v }
+            if a["loop_length"] != nil { m.loopLength = double(a, "loop_length").flatMap { $0 > 0 ? $0 : nil } }
+            if let v = double(a, "crossfade") { m.loopCrossfade = max(0.01, min(4, v)) }
+            if let v = double(a, "start_at") { m.startAt = max(0, v) }
+            if a["end_at"] != nil { m.endAt = double(a, "end_at").flatMap { $0 > 0 ? $0 : nil } }
+            if let v = double(a, "tone") { m.toneDb = max(-9, min(4, v)) }
+            if let v = double(a, "width") { m.width = max(0, min(1.5, v)) }
             s.music = m
             FinishSettings.save(s, to: &p)
             try ProjectStore.save(p)
@@ -176,7 +209,8 @@ enum MusicCommands {
         for w in a {
             if skip { skip = false; continue }
             if w == "--n" { skip = true; continue }
-            if w.contains("=") || w.hasPrefix("--") { continue }
+            let link = w.hasPrefix("youtube:") || w.hasPrefix("http")
+            if (w.contains("=") && !link) || w.hasPrefix("--") { continue }
             plain.append(w)
         }
         if a.contains("--by") { args["by"] = true }

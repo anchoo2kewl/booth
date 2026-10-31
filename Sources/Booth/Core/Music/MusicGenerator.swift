@@ -40,6 +40,7 @@ struct StereoBuffer {
 
 enum MusicMood: String, Codable, CaseIterable, Identifiable {
     case calm, uplifting, tech, warm, pulse
+    case ambient, piano, cinematic, inspiring, corporate, playful, lofi, chill, synthwave, darktech, suspense, news
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -48,9 +49,35 @@ enum MusicMood: String, Codable, CaseIterable, Identifiable {
         case .tech: "Focused tech"
         case .warm: "Warm acoustic"
         case .pulse: "Minimal pulse"
+        case .ambient: "Ambient drift"
+        case .piano: "Soft piano"
+        case .cinematic: "Cinematic"
+        case .inspiring: "Inspiring"
+        case .corporate: "Bright corporate"
+        case .playful: "Playful"
+        case .lofi: "Lo-fi"
+        case .chill: "Chill groove"
+        case .synthwave: "Synthwave"
+        case .darktech: "Dark tech"
+        case .suspense: "Suspense"
+        case .news: "Newsroom"
+        }
+    }
+    /// The instruments and arrangement a style plays with (the first five are their own); the style itself sets the
+    /// tempo, key, mode, drums and progressions.
+    var recipe: MusicRecipe {
+        switch self {
+        case .calm, .ambient, .piano: .calm
+        case .uplifting, .inspiring, .corporate, .playful: .uplifting
+        case .tech, .synthwave, .darktech: .tech
+        case .warm, .cinematic, .lofi, .chill: .warm
+        case .pulse, .suspense, .news: .pulse
         }
     }
 }
+
+/// The five arrangements the generator knows (see MusicMood.recipe).
+enum MusicRecipe { case calm, uplifting, tech, warm, pulse }
 
 /// Everything that decides a generated bed. Optional fields fall back to the mood's defaults.
 struct MusicSpec: Codable, Hashable {
@@ -168,6 +195,30 @@ enum MusicGenerator {
                                  progressions: [[0, 3, 5, 4], [0, 5, 3, 4], [0, 2, 3, 3]], barsPerChord: 1)
         case .pulse: MoodDefaults(tempo: 112, key: 4, minor: true, drums: true,
                                   progressions: [[0, 0, 5, 6], [0, 5, 0, 6], [0, 3, 5, 6]], barsPerChord: 1)
+        case .ambient: MoodDefaults(tempo: 62, key: 5, minor: false, drums: false,
+                                    progressions: [[0, 3, 0, 4], [0, 5, 3, 0], [3, 0, 4, 0]], barsPerChord: 4)
+        case .piano: MoodDefaults(tempo: 70, key: 7, minor: false, drums: false,
+                                  progressions: [[0, 5, 3, 4], [0, 2, 5, 4], [5, 3, 0, 4]], barsPerChord: 2)
+        case .cinematic: MoodDefaults(tempo: 68, key: 2, minor: true, drums: false,
+                                      progressions: [[0, 5, 2, 6], [0, 3, 5, 4], [5, 3, 0, 6]], barsPerChord: 2)
+        case .inspiring: MoodDefaults(tempo: 96, key: 2, minor: false, drums: true,
+                                      progressions: [[0, 4, 5, 3], [5, 3, 0, 4], [3, 0, 4, 5]], barsPerChord: 2)
+        case .corporate: MoodDefaults(tempo: 112, key: 0, minor: false, drums: true,
+                                      progressions: [[0, 4, 5, 3], [0, 3, 4, 4], [3, 4, 0, 0]], barsPerChord: 1)
+        case .playful: MoodDefaults(tempo: 124, key: 5, minor: false, drums: true,
+                                    progressions: [[0, 3, 4, 0], [0, 5, 3, 4], [0, 1, 4, 0]], barsPerChord: 1)
+        case .lofi: MoodDefaults(tempo: 80, key: 3, minor: false, drums: true,
+                                 progressions: [[1, 4, 0, 5], [3, 2, 1, 4], [0, 5, 1, 4]], barsPerChord: 1)
+        case .chill: MoodDefaults(tempo: 90, key: 10, minor: false, drums: true,
+                                  progressions: [[0, 2, 3, 4], [3, 4, 2, 5], [0, 3, 1, 4]], barsPerChord: 2)
+        case .synthwave: MoodDefaults(tempo: 100, key: 4, minor: true, drums: true,
+                                      progressions: [[0, 5, 3, 6], [0, 6, 5, 6], [5, 3, 0, 6]], barsPerChord: 1)
+        case .darktech: MoodDefaults(tempo: 86, key: 11, minor: true, drums: true,
+                                     progressions: [[0, 0, 6, 5], [0, 1, 0, 6], [0, 5, 6, 0]], barsPerChord: 2)
+        case .suspense: MoodDefaults(tempo: 92, key: 1, minor: true, drums: true,
+                                     progressions: [[0, 0, 1, 0], [0, 5, 0, 1], [0, 6, 5, 1]], barsPerChord: 2)
+        case .news: MoodDefaults(tempo: 120, key: 9, minor: true, drums: true,
+                                 progressions: [[0, 5, 6, 4], [0, 3, 6, 5], [5, 6, 0, 0]], barsPerChord: 1)
         }
     }
 
@@ -407,7 +458,7 @@ private struct Renderer {
         var bassB = padL
         var drumL = padL, drumR = padL
 
-        let mood = spec.mood
+        let mood = spec.mood.recipe
         let rich = mood == .calm || mood == .warm || mood == .tech
         var padPrev: [Int]?
         var keyPrev: [Int]?
@@ -550,7 +601,7 @@ private struct Renderer {
         while t < n {
             let sec = Double(t) / fs
             let lfo = sin(2 * .pi * (0.06 * sec + lfoPhase))
-            let base: Double = spec.mood == .tech || spec.mood == .pulse ? 1000 : 1300
+            let base: Double = spec.mood.recipe == .tech || spec.mood.recipe == .pulse ? 1000 : 1300
             let cutoff = base + 2800 * intensity(sec) + 300 * lfo
             fl.set(cutoff: cutoff, q: 0.7, fs: fs)
             fr.set(cutoff: cutoff * 1.04, q: 0.7, fs: fs)
@@ -607,7 +658,7 @@ private struct Renderer {
     mutating func renderBassPattern(chordStart: Double, chordEnd: Double, root: Double, fifth: Double, isFinal: Bool, out: inout [Float]) {
         var hits: [(Double, Double, Double, Double)] = []  // start, length, midi, velocity
         let len = chordEnd - chordStart
-        switch spec.mood {
+        switch spec.mood.recipe {
         case .calm:
             hits = [(chordStart, len, root, 0.8)]
         case .warm:
@@ -665,7 +716,7 @@ private struct Renderer {
         let up = notes.map { Double($0) }
         let top = (up.last ?? 64) + 12
         func jitter() -> Double { rng.range(-0.008, 0.008) }
-        switch spec.mood {
+        switch spec.mood.recipe {
         case .calm:
             // A gentle rolled chord at the start of each chord, sometimes a high answer on beat 3.
             for (k, m) in up.prefix(4).enumerated() {
@@ -724,7 +775,7 @@ private struct Renderer {
             if g < 0.01 { continue }
             var e2 = e
             e2.velocity *= g
-            switch spec.mood {
+            switch spec.mood.recipe {
             case .warm: renderPluck(e2, l: &l, r: &r)
             case .tech, .pulse: renderFM(e2, ratio: 3.5, index: 1.6, indexDecay: 0.35, decay: 1.4, l: &l, r: &r)
             default: renderFM(e2, ratio: 1, index: 2.0, indexDecay: 0.5, decay: 1.3, l: &l, r: &r)
@@ -801,7 +852,7 @@ private struct Renderer {
 
     mutating func renderArp(chordStart: Double, chordEnd: Double, notes: [Int], l: inout [Float], r: inout [Float]) {
         let step: Double
-        switch spec.mood {
+        switch spec.mood.recipe {
         case .tech: step = beat / 4
         case .pulse: step = beat / 2
         default: step = beat / 2
@@ -843,7 +894,7 @@ private struct Renderer {
     }
 
     mutating func renderDrums(l: inout [Float], r: inout [Float]) {
-        let mood = spec.mood
+        let mood = spec.mood.recipe
         var kick = [Float](repeating: 0, count: n)
         var shaker = [Float](repeating: 0, count: n)
         var t = 0.0

@@ -43,6 +43,23 @@ extension AppState {
         }
     }
 
+    /// A section of a YouTube video's sound, looped under the film.
+    func useYouTube(_ url: String, start: Double, length: Double) {
+        guard var p = project else { return }
+        busy = "Getting the YouTube section…"
+        Task {
+            do {
+                try await MusicMix.useYouTube(url, start: start, length: length, in: &p)
+                project = p
+                persist()
+                message = "Music: \(FinishSettings.of(p).music.youtube?.title ?? "YouTube"), looped"
+            } catch {
+                message = error.localizedDescription
+            }
+            busy = nil
+        }
+    }
+
     func downloadAndUseMusic(_ hit: MusicHit, allowAttribution: Bool) {
         busy = "Downloading \(hit.title)…"
         Task {
@@ -62,7 +79,7 @@ extension AppState {
 
 @MainActor
 final class MusicPanelModel: ObservableObject {
-    enum Source: String, CaseIterable, Identifiable { case generate = "Make", library = "Library", search = "Search"; var id: String { rawValue } }
+    enum Source: String, CaseIterable, Identifiable { case generate = "Make", library = "Yours", search = "Free", youtube = "YouTube"; var id: String { rawValue } }
 
     @Published var source = Source.generate
     @Published var spec = MusicSpec()
@@ -72,6 +89,11 @@ final class MusicPanelModel: ObservableObject {
     @Published var allowAttribution = false
     @Published var hits: [MusicHit] = []
     @Published var searching = false
+    /// nil = every provider (Jamendo only with its key)
+    @Published var provider: MusicProvider? = .openverse
+    @Published var ytURL = ""
+    @Published var ytStart = "0:00"
+    @Published var ytLength = 45.0
     @Published var error: String?
     @Published var playing: String?
     @Published var report: MixReport?
@@ -91,9 +113,16 @@ final class MusicPanelModel: ObservableObject {
         searching = true
         error = nil
         let q = query, by = allowAttribution
+        let which = provider.map { [$0] } ?? MusicProvider.allCases.filter { $0 != .jamendo || MusicProvider.jamendoClientID != nil }
         Task {
-            do { hits = try await Openverse.search(q, allowAttribution: by, minDuration: 20, count: 12) }
-            catch { self.error = error.localizedDescription; hits = [] }
+            var out: [MusicHit] = [], failed: [String] = []
+            for pr in which {
+                do { out += try await pr.search(q, allowAttribution: by, count: which.count > 1 ? 6 : 12) }
+                catch { failed.append(pr == .jamendo && MusicProvider.jamendoClientID == nil ? "Jamendo needs a client id" : "\(pr.title): \(error.localizedDescription)") }
+            }
+            hits = out
+            self.error = failed.isEmpty ? nil : failed.joined(separator: " · ")
+            if out.isEmpty && failed.isEmpty && !by && provider == .ccmixter { self.error = "ccMixter is CC BY only: turn on Include CC BY" }
             searching = false
         }
     }
@@ -158,6 +187,7 @@ struct MusicSection: View {
         case .generate: generate(s)
         case .library: library
         case .search: search
+        case .youtube: youtube
         }
         if let e = model.error { Text(e).font(.caption).foregroundStyle(.red) }
     }
@@ -190,10 +220,30 @@ struct MusicSection: View {
             .help("A gentle dip around 3 kHz on the music, where speech is clearest")
         LabeledSlider("Music fade in", value: bind(\.music.fadeIn), range: 0...5, format: "%.1f s")
         LabeledSlider("Music fade out", value: bind(\.music.fadeOut), range: 0...8, format: "%.1f s")
-        if s.music.generated == nil {
-            LabeledSlider("Start into the track", value: bind(\.music.startOffset), range: 0...60, format: "%.0f s")
+        if s.music.generated == nil && s.music.youtube == nil {
+            LabeledSlider("Start into the track", value: bind(\.music.startOffset), range: 0...300, format: "%.0f s")
             Toggle("Loop to length", isOn: bind(\.music.loop))
+            if s.music.loop {
+                Toggle("Loop just a section", isOn: Binding(get: { state.finish.music.loopLength != nil },
+                                                           set: { on in state.updateFinish { $0.music.loopLength = on ? 30 : nil } }))
+                if s.music.loopLength != nil {
+                    LabeledSlider("Section length", value: Binding(get: { state.finish.music.loopLength ?? 30 }, set: { v in state.updateFinish { $0.music.loopLength = v } }),
+                                  range: 4...240, format: "%.0f s")
+                }
+            }
         }
+        if s.music.loop {
+            LabeledSlider("Crossfade at the loop", value: bind(\.music.loopCrossfade), range: 0.01...3, format: "%.2f s")
+                .help("Longer hides the seam when a section of a song repeats")
+        }
+        let len = max(1, state.project?.videoDuration ?? 60)
+        LabeledSlider("Music comes in at", value: bind(\.music.startAt), range: 0...len, format: "%.1f s")
+        LabeledSlider("Music stops at", value: Binding(get: { state.finish.music.endAt ?? len }, set: { v in state.updateFinish { $0.music.endAt = v >= len - 0.05 ? nil : v } }),
+                      range: 0...len, format: "%.1f s")
+        LabeledSlider("Tone", value: bind(\.music.toneDb), range: -9...4, format: "%+.1f dB")
+            .help("Darker (−) or brighter (+) above about 5 kHz")
+        LabeledSlider("Stereo width", value: bind(\.music.width), range: 0...1.5, format: "%.2f")
+            .help("0 mono, 1 as recorded, up to 1.5 wider")
         HStack {
             Button(model.checking ? "Checking…" : "Check the Mix") { model.check(state) }.disabled(model.checking)
             Button(model.playing == "mix" ? "Stop" : "Listen (15 s)") { model.listen(state) }.disabled(model.checking && model.playing != "mix")
@@ -260,6 +310,10 @@ struct MusicSection: View {
             TextField("mood, instrument, style", text: $model.query).onSubmit { model.search() }
             Button(model.searching ? "…" : "Search") { model.search() }.disabled(model.searching)
         }
+        Picker("From", selection: $model.provider) {
+            ForEach(MusicProvider.allCases) { Text($0.title).tag(Optional($0)) }
+            Text("Everywhere").tag(MusicProvider?.none)
+        }
         Toggle("Include CC BY (credited)", isOn: $model.allowAttribution)
             .help("Off: only CC0 and public-domain tracks. On: CC BY too, with the credit kept and written beside every export")
         ForEach(model.hits) { h in
@@ -269,7 +323,7 @@ struct MusicSection: View {
                 }.buttonStyle(.borderless)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(h.title).lineLimit(1)
-                    Text([h.creator, h.duration.map { ScriptParser.format($0) }, "CC \(h.license.uppercased())", h.source]
+                    Text([h.creator, h.duration.map { ScriptParser.format($0) }, h.license == "pdm" ? "public domain" : "CC \(h.license.uppercased())", h.source]
                         .compactMap { $0 }.joined(separator: " · "))
                         .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }
@@ -277,6 +331,27 @@ struct MusicSection: View {
                 Button("Use") { model.stop(); state.downloadAndUseMusic(h, allowAttribution: model.allowAttribution) }
             }
         }
-        Text("Free music from Openverse. CC0 and public domain need no credit.").font(.caption).foregroundStyle(.secondary)
+        Text("Free music from Openverse, ccMixter, the Internet Archive's netlabels and Jamendo (with its free client id). CC0 and public domain need no credit; CC BY is credited beside every export.")
+            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private var youtube: some View {
+        TextField("YouTube link", text: $model.ytURL)
+        HStack {
+            TextField("Start (m:ss)", text: $model.ytStart).frame(width: 90)
+            LabeledSlider("Length", value: $model.ytLength, range: 4...300, format: "%.0f s")
+        }
+        HStack {
+            Spacer()
+            Button("Use This Section") {
+                let parts = model.ytStart.split(separator: ":").compactMap { Double($0) }
+                let start = parts.reduce(0) { $0 * 60 + $1 }
+                state.useYouTube(model.ytURL.trimmingCharacters(in: .whitespaces), start: start, length: model.ytLength)
+            }
+            .disabled(model.ytURL.isEmpty || state.project == nil || state.busy != nil || YouTubeMusic.tool == nil)
+        }
+        Text(YouTubeMusic.tool == nil ? "Needs yt-dlp (brew install yt-dlp)." :
+             "That section of the video's sound loops for the whole film, crossfaded at each repeat. Use only music you have the rights to; the source is kept as a credit.")
+            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 }

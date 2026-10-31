@@ -19,6 +19,7 @@ enum MusicTests {
         setenv("BOOTH_MUSIC_LIBRARY", out.appendingPathComponent("library").path, 1)
         do {
             try generator(out)
+            try options()
             try search(out)
             if a.count > 1 { try project(out, from: URL(fileURLWithPath: a[1], isDirectory: true), id: a.count > 2 ? a[2] : "ciso-ep1") }
             else { info("no projects dir given: skipping the project checks") }
@@ -27,6 +28,51 @@ enum MusicTests {
         }
         print(failed ? "SOME FAILED" : "ALL PASS")
         exit(failed ? 1 : 0)
+    }
+
+    // MARK: Options (loop section, crossfade, placement, tone, width, every style, providers)
+
+    static func options() throws {
+        let fs = 48000.0
+        // a looped section joins without a click: a 1 s sine looped with an equal-power crossfade
+        let sine = (0..<Int(fs)).map { Float(sin(Double($0) / fs * 2 * .pi * 220) * 0.5) }
+        let bed = AudioFinishing.musicBed(sine, length: Int(fs * 5), loop: true, fs: fs, crossfade: 0.3)
+        let jump = zip(bed.dropFirst(), bed).map { abs($0 - $1) }.max() ?? 0
+        let rmsAt = { (t: Double) -> Float in let a = Int(t * fs); let w = bed[a..<a + 2400]; return sqrt(w.map { $0 * $0 }.reduce(0, +) / Float(w.count)) }
+        check(jump < 0.05 && rmsAt(0.85) > 0.25, String(format: "loop seam has no click or dip (max step %.3f, level at the join %.2f)", jump, rmsAt(0.85)))
+        // loop just a section of a track
+        let track = StereoBuffer(left: (0..<Int(fs * 20)).map { Float($0) / Float(fs * 20) }, right: [Float](repeating: 0, count: Int(fs * 20)), sampleRate: fs)
+        let sec = MusicMix.loopable(track, startOffset: 5, bpm: nil, length: 3)
+        check(sec.count == Int(fs * 3) && abs(sec.left[0] - 0.25) < 0.001, "loop section: 3 s from 5 s in")
+        // placement in the film, tone and width
+        var st = FinishSettings()
+        st.leveler.enabled = false
+        st.music.autoBalance = false; st.music.gainDb = 0; st.music.duck.enabled = false; st.music.voiceDipDb = 0
+        st.music.fadeIn = 0.2; st.music.fadeOut = 0.2; st.music.startAt = 2; st.music.endAt = 6
+        let voice = AudioBuffer(samples: [Float](repeating: 0, count: Int(fs * 8)), sampleRate: fs)
+        let noise = StereoBuffer(left: (0..<Int(fs * 10)).map { _ in Float.random(in: -0.3...0.3) }, right: (0..<Int(fs * 10)).map { _ in Float.random(in: -0.3...0.3) }, sampleRate: fs)
+        let m = try AudioFinishing.mix(voice: voice, music: noise, settings: st)
+        let lvl = { (a: Double, b: Double) -> Float in let w = m.musicL[Int(a * fs)..<Int(b * fs)]; return w.map(abs).max() ?? 0 }
+        check(lvl(0, 1.9) == 0 && lvl(3, 5) > 0.1 && lvl(6.1, 8) == 0, "music plays only from start_at to end_at (2–6 s)")
+        st.music.width = 0
+        let mono = try AudioFinishing.mix(voice: voice, music: noise, settings: st)
+        check(zip(mono.musicL, mono.musicR).allSatisfy { abs($0 - $1) < 1e-5 }, "width 0 is mono")
+        st.music.width = 1; st.music.toneDb = -8
+        let dark = try AudioFinishing.mix(voice: voice, music: noise, settings: st)
+        let hf = { (x: [Float]) -> Float in zip(x.dropFirst(), x).map { abs($0 - $1) }.reduce(0, +) }
+        check(hf(dark.musicL) < hf(m.musicL) * 0.85, "tone −8 dB is darker")
+        // every style renders clean
+        var bad: [String] = []
+        for mood in MusicMood.allCases {
+            let r = MusicGenerator.render(MusicSpec(mood: mood, seed: 3, length: 8))
+            let an = MusicAnalysis.of(r)
+            if !an.problems.isEmpty || !an.lufs.isFinite { bad.append("\(mood.rawValue): \(an.problems.joined(separator: ", "))") }
+        }
+        check(bad.isEmpty, "all \(MusicMood.allCases.count) styles render clean" + (bad.isEmpty ? "" : ": " + bad.joined(separator: "; ")))
+        // licences from Creative Commons URLs: only CC0, PD and BY pass
+        check(ccLicense("http://creativecommons.org/licenses/by/3.0/")?.0 == "by" && ccLicense("https://creativecommons.org/publicdomain/zero/1.0/")?.0 == "cc0"
+              && ccLicense("http://creativecommons.org/licenses/by-nc/3.0/") == nil && ccLicense("http://creativecommons.org/licenses/by-sa/4.0/") == nil,
+              "provider licences: CC0/PD/BY kept, NC and SA refused")
     }
 
     // MARK: Generator

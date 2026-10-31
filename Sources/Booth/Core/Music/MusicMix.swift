@@ -33,9 +33,18 @@ extension AudioFinishing {
         var bedGain = 0.0
         var bedLUFS: Double?
         if let music, music.count > 0, n > 0 {
-            let src = MusicMix.loopable(music, startOffset: s.music.startOffset, bpm: s.music.bpm)
-            mL = musicBed(src.left, length: n, loop: s.music.loop, fs: fs)
-            mR = musicBed(src.right, length: n, loop: s.music.loop, fs: fs)
+            let src = MusicMix.loopable(music, startOffset: s.music.startOffset, bpm: s.music.bpm, length: s.music.loopLength)
+            // where it plays in the film: from startAt to endAt (fades happen at those ends)
+            let a = max(0, min(n, Int(s.music.startAt * fs))), z = max(a, min(n, Int((s.music.endAt ?? Double(n) / fs) * fs)))
+            var bl = musicBed(src.left, length: z - a, loop: s.music.loop, fs: fs, crossfade: s.music.loopCrossfade)
+            var br = musicBed(src.right, length: z - a, loop: s.music.loop, fs: fs, crossfade: s.music.loopCrossfade)
+            MusicMix.shape(&bl, &br, fs: fs, toneDb: s.music.toneDb, width: s.music.width)
+            if z > a {
+                FadeEffect.apply(&bl, fs: fs, fadeIn: s.music.fadeIn, fadeOut: s.music.fadeOut)
+                FadeEffect.apply(&br, fs: fs, fadeIn: s.music.fadeIn, fadeOut: s.music.fadeOut)
+            }
+            mL = [Float](repeating: 0, count: a) + bl + [Float](repeating: 0, count: n - z)
+            mR = [Float](repeating: 0, count: a) + br + [Float](repeating: 0, count: n - z)
             if s.music.voiceDipDb < -0.1 {
                 Biquad.peak(fs: fs, f: 3000, gainDb: s.music.voiceDipDb, q: 0.9).process(&mL)
                 Biquad.peak(fs: fs, f: 3000, gainDb: s.music.voiceDipDb, q: 0.9).process(&mR)
@@ -45,8 +54,6 @@ extension AudioFinishing {
             DSP.applyGain(&mL, db: bedGain); DSP.applyGain(&mR, db: bedGain)
             let b = MusicLevels.integrated(mL, mR, fs: fs)
             bedLUFS = b.isFinite ? b : nil
-            FadeEffect.apply(&mL, fs: fs, fadeIn: s.music.fadeIn, fadeOut: s.music.fadeOut)
-            FadeEffect.apply(&mR, fs: fs, fadeIn: s.music.fadeIn, fadeOut: s.music.fadeOut)
             if s.music.duck.enabled {
                 let g = Ducker.gain(voice: v.samples, fs: fs, s: s.music.duck, blocks: n / max(1, Int(0.01 * fs)) + 1)
                 mL = g.applied(to: mL); mR = g.applied(to: mR)
@@ -122,9 +129,27 @@ struct MixReport: Codable {
 
 enum MusicMix {
     /// The source trimmed past `startOffset`, and to whole bars when the tempo is known (so loops land on a bar).
-    static func loopable(_ m: StereoBuffer, startOffset: Double, bpm: Double?) -> StereoBuffer {
+    /// Tone (a high shelf) and stereo width on the bed.
+    static func shape(_ l: inout [Float], _ r: inout [Float], fs: Double, toneDb: Double, width: Double) {
+        if abs(toneDb) > 0.1 {
+            Biquad.highShelf(fs: fs, f: 5000, gainDb: toneDb, q: 0.7).process(&l)
+            Biquad.highShelf(fs: fs, f: 5000, gainDb: toneDb, q: 0.7).process(&r)
+        }
+        if abs(width - 1) > 0.01 {
+            let w = Float(max(0, min(1.5, width)))
+            for i in 0..<min(l.count, r.count) {
+                let m = (l[i] + r[i]) / 2, sd = (l[i] - r[i]) / 2 * w
+                l[i] = m + sd; r[i] = m - sd
+            }
+        }
+    }
+
+    /// The part of the track that plays: from `startOffset`, `length` seconds of it (all of it when nil), cut on
+    /// whole bars when the tempo is known.
+    static func loopable(_ m: StereoBuffer, startOffset: Double, bpm: Double?, length: Double? = nil) -> StereoBuffer {
         let off = max(0, min(m.count - 1, Int(startOffset * m.sampleRate)))
-        var l = Array(m.left[off...]), r = Array(m.right[off...])
+        let end = length.map { min(m.count, off + max(Int(0.5 * m.sampleRate), Int($0 * m.sampleRate))) } ?? m.count
+        var l = Array(m.left[off..<end]), r = Array(m.right[off..<end])
         if let bpm, bpm > 30 {
             let barN = Int(4 * 60 / bpm * m.sampleRate)
             let whole = (l.count / barN) * barN
@@ -255,6 +280,27 @@ enum MusicMix {
 
     static func report(_ p: Project) throws -> MixReport {
         try report(finished(p), settings: FinishSettings.of(p))
+    }
+
+    /// The music alone as it'll sit in the finished mix, for playback beside the take (ducked under the take, or as
+    /// it is with no voice). Cached in the project's previews folder per settings, music and take.
+    static func playbackBed(_ p: Project, ducked: Bool) throws -> URL? {
+        let s = FinishSettings.of(p)
+        guard let id = s.music.sourceID, let src = p.timeline.source(id) else { return nil }
+        let take = ducked && p.hasComposite ? ((try? FileManager.default.attributesOfItem(atPath: p.compositeURL.path))?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0 : 0
+        let key = "\((try? JSONEncoder().encode(s.music)).map { String(decoding: $0, as: UTF8.self) } ?? "")|\(src.path)|\(take)|\(p.videoDuration)"
+        let dir = p.dir.appendingPathComponent("previews", isDirectory: true)
+        let url = dir.appendingPathComponent(String(format: "bed-%08x.wav", UInt32(truncatingIfNeeded: key.utf8.reduce(5381) { ($0 << 5) &+ $0 &+ Int($1) })))
+        if FileManager.default.fileExists(atPath: url.path) { return url }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let rate = 48000.0
+        let voice = ducked && p.hasComposite ? try MusicMix.voice(p, rate: rate)
+                                             : AudioBuffer(samples: [Float](repeating: 0, count: Int(p.videoDuration * rate)), sampleRate: rate)
+        let fm = try AudioFinishing.mix(voice: voice, music: try AudioFinishing.musicStereo(p, settings: s, rate: rate), settings: s)
+        // older beds for this project go (one per setting would pile up)
+        for f in (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [] where f.lastPathComponent.hasPrefix("bed-") { try? FileManager.default.removeItem(at: f) }
+        try MusicIO.saveWAV(StereoBuffer(left: fm.musicL, right: fm.musicR, sampleRate: rate), to: url, format: .float32)
+        return url
     }
 
     /// A short listen: the finished mix from `from` to `to` as an AAC file in the project's previews folder.

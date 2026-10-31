@@ -18,6 +18,22 @@
 3. ciso-ep1 script: the user is reading the third rewrite (natural-speech version); save to the .md when approved, then do episodes 2–8 in the same style.
 4. Later items in docs/ROADMAP.md. Publishing to GitHub needs the user's go-ahead.
 
+## Done 2026-10-31 (night): music, lots of it
+- 17 generated styles (12 new as recipes over the 5 arrangements: ambient, piano, cinematic, inspiring, corporate,
+  playful, lo-fi, chill, synthwave, dark tech, suspense, newsroom).
+- Sources: made here, your own files/folders, free search across Openverse, ccMixter (CC BY), Internet Archive
+  netlabels (CC0/PD/BY), Jamendo (needs a client id: UserDefaults `jamendoClientID` or
+  ~/Library/Application Support/Booth/jamendo.json) — never NC/ND/SA; and **YouTube**: any section (start + length)
+  of a video's sound via yt-dlp, looped with an equal-power crossfade, credited with its link and times.
+- New settings: loop just a section (`loopLength`), loop crossfade, where the music plays in the film
+  (`startAt`/`endAt`), tone (high shelf), stereo width. MCP `music` and CLI take them (search provider=…, add
+  youtube:<url> start= length=, mix loop_length crossfade start_at end_at tone width).
+- Board has a Music button (the shared panel in a sheet); the panel has tabs Make / Yours / Free / YouTube.
+- Booth plays back **with or without music** (toolbar toggle, remembered): the bed as it'll be mixed, ducked under the
+  take, cached in previews/bed-*.wav. Recording never plays it.
+- music-test: new option checks pass; "no masking at the default balance" fails on ciso-ep1's current takes with the
+  old code too (it depends on the voice), so not from these changes.
+
 ## Done 2026-10-31 (evening): renders run in the app
 - **Jobs** (`Core/Jobs.swift`, `Views/JobsView.swift`): picture renders are queued and run one at a time inside the
   app; exports are tracked too. Toolbar: a ring + "Rendering 45%" (+N queued); click for every job with progress,

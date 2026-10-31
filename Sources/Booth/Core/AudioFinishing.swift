@@ -50,6 +50,53 @@ struct MusicSettings: Codable, Hashable {
     var generated: MusicSpec?
     /// Tempo, when known: loops are cut on whole bars.
     var bpm: Double?
+    /// Seconds of the track to use from `startOffset` (that section loops); nil = to its end.
+    var loopLength: Double?
+    /// Crossfade where a loop wraps round, seconds (longer hides the seam on a snippet of a song).
+    var loopCrossfade = 0.05
+    /// Where in the film the music comes in and stops (it fades in and out there); nil end = the film's end.
+    var startAt = 0.0
+    var endAt: Double?
+    /// Tone: a high shelf above about 5 kHz, dB (− darker, + brighter).
+    var toneDb = 0.0
+    /// Stereo width: 0 = mono, 1 = as recorded, up to 1.5 = wider.
+    var width = 1.0
+    /// Where a YouTube snippet came from (shown with the music and in credits).
+    var youtube: YouTubeClip?
+
+    init() {}
+    // Projects saved before a setting existed keep working (each falls back to its default).
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        let z = MusicSettings()
+        sourceID = try c.decodeIfPresent(String.self, forKey: .sourceID)
+        gainDb = try c.decodeIfPresent(Double.self, forKey: .gainDb) ?? z.gainDb
+        autoBalance = try c.decodeIfPresent(Bool.self, forKey: .autoBalance) ?? z.autoBalance
+        bedDb = try c.decodeIfPresent(Double.self, forKey: .bedDb) ?? z.bedDb
+        voiceDipDb = try c.decodeIfPresent(Double.self, forKey: .voiceDipDb) ?? z.voiceDipDb
+        startOffset = try c.decodeIfPresent(Double.self, forKey: .startOffset) ?? z.startOffset
+        loop = try c.decodeIfPresent(Bool.self, forKey: .loop) ?? z.loop
+        fadeIn = try c.decodeIfPresent(Double.self, forKey: .fadeIn) ?? z.fadeIn
+        fadeOut = try c.decodeIfPresent(Double.self, forKey: .fadeOut) ?? z.fadeOut
+        duck = try c.decodeIfPresent(DuckSettings.self, forKey: .duck) ?? z.duck
+        generated = try c.decodeIfPresent(MusicSpec.self, forKey: .generated)
+        bpm = try c.decodeIfPresent(Double.self, forKey: .bpm)
+        loopLength = try c.decodeIfPresent(Double.self, forKey: .loopLength)
+        loopCrossfade = try c.decodeIfPresent(Double.self, forKey: .loopCrossfade) ?? z.loopCrossfade
+        startAt = try c.decodeIfPresent(Double.self, forKey: .startAt) ?? z.startAt
+        endAt = try c.decodeIfPresent(Double.self, forKey: .endAt)
+        toneDb = try c.decodeIfPresent(Double.self, forKey: .toneDb) ?? z.toneDb
+        width = try c.decodeIfPresent(Double.self, forKey: .width) ?? z.width
+        youtube = try c.decodeIfPresent(YouTubeClip.self, forKey: .youtube)
+    }
+}
+
+/// A section of a YouTube video used as music: which video, from where, how long.
+struct YouTubeClip: Codable, Hashable {
+    var url: String
+    var title: String
+    var start: Double
+    var length: Double
 }
 
 /// Per-project finishing: audio, captions and export choices. Stored in `documents["finish"]`.
@@ -223,21 +270,22 @@ enum Ducker {
 
 enum AudioFinishing {
     /// Music from `source` at `fs`, looped (with a short crossfade at each seam) or trimmed to `length` samples.
-    static func musicBed(_ src: [Float], length: Int, loop: Bool, fs: Double) -> [Float] {
+    static func musicBed(_ src: [Float], length: Int, loop: Bool, fs: Double, crossfade: Double = 0.05) -> [Float] {
         guard !src.isEmpty, length > 0 else { return [Float](repeating: 0, count: max(0, length)) }
         if !loop || src.count >= length {
             var out = Array(src.prefix(length))
             if out.count < length { out += [Float](repeating: 0, count: length - out.count) }
             return out
         }
-        let xf = min(Int(0.05 * fs), src.count / 4)
+        // equal-power crossfade at each wrap (so a section of a song loops without a dip or a click)
+        let xf = max(1, min(Int(crossfade * fs), src.count / 3))
         var out = [Float](repeating: 0, count: length)
         var pos = 0
         while pos < length {
             for i in 0..<src.count where pos + i < length {
                 var v = src[i]
-                if pos > 0 && i < xf { v *= Float(i) / Float(xf) }
-                if i >= src.count - xf { v *= Float(src.count - i) / Float(xf) }
+                if pos > 0 && i < xf { v *= Float(sin(Double(i) / Double(xf) * .pi / 2)) }
+                if i >= src.count - xf { v *= Float(cos(Double(i - (src.count - xf)) / Double(xf) * .pi / 2)) }
                 out[pos + i] += v
             }
             pos += src.count - xf

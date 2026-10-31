@@ -75,6 +75,13 @@ struct TransportBar: View {
             .pickerStyle(.segmented)
             .frame(width: 330)
             .disabled(state.recording != nil)
+
+            if state.finish.music.sourceID != nil {
+                Toggle(isOn: $state.withMusic) { Label("Music", systemImage: state.withMusic ? "music.note" : "speaker.slash") }
+                    .toggleStyle(.button)
+                    .disabled(state.recording != nil)
+                    .help(state.recording != nil ? "Recording is always without music" : "Play back with the music under your take, as it'll be mixed (recording never plays it)")
+            }
         }
         .padding(.horizontal, 14).padding(.vertical, 9)
     }

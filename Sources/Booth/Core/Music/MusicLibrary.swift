@@ -47,7 +47,10 @@ struct LicenseInfo: Codable, Hashable {
     var needsCredit: Bool { !["cc0", "pdm"].contains(license.lowercased()) }
 
     var credit: Credit {
-        Credit(title: title, creator: creator, license: "CC \(license.uppercased())\(licenseVersion.map { " \($0)" } ?? "")",
+        if source == "youtube" {
+            return Credit(title: title, creator: creator, license: "YouTube (make sure you may use it)", licenseURL: nil, url: url, attribution: attribution)
+        }
+        return Credit(title: title, creator: creator, license: "CC \(license.uppercased())\(licenseVersion.map { " \($0)" } ?? "")",
                licenseURL: licenseURL, url: landingURL ?? url, attribution: attribution)
     }
 
@@ -197,6 +200,17 @@ enum MusicLibrary {
     }
 
     static func addFolder(_ url: URL) { folders = folders + [url] }
+
+    /// The last search's hits from every provider, so `add <source>:<id>` can fetch one later.
+    static func rememberHits(_ hits: [MusicHit]) {
+        var all = rememberedHits()
+        for h in hits { all["\(h.source):\(h.id)"] = h }
+        try? JSONEncoder().encode(all).write(to: downloads.appendingPathComponent(".hits.json"))
+    }
+    static func rememberedHits() -> [String: MusicHit] {
+        (try? JSONDecoder().decode([String: MusicHit].self, from: Data(contentsOf: downloads.appendingPathComponent(".hits.json")))) ?? [:]
+    }
+    static func rememberedHit(source: String, id: String) -> MusicHit? { rememberedHits()["\(source):\(id)"] }
 
     /// Download a hit (allowed licences only) into the library with its licence sidecar, and check it decodes.
     static func download(_ hit: MusicHit, allowAttribution: Bool) async throws -> URL {

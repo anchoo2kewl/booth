@@ -114,13 +114,19 @@ enum MCPServer {
         tool("send_to_booth", "Render the edit into a new Booth project with lines drafted from the speech (job).", ["project": P]),
         tool("find_music", "Audio files in ~/Music and the project (path, length).", ["query": S, "project": P]),
         tool("music", """
-             Background music. action search{query,by?,n?} (free Openverse: CC0/PD; by:true adds credited CC BY) | library | \
-             generate{mood:calm|uplifting|tech|warm|pulse,tempo,key,minor,seed,intensity,drums} (made here, fitted to the project) | \
-             add{source:gen|path|openverse:<id>} | mix{bed (LU vs voice, -20),gain (fixed dB),duck,attack,release,dip,fade_in,fade_out,offset,loop} | \
+             Background music. action search{query,provider:openverse|ccmixter|archive|jamendo|all,by?,n?} (free music: CC0/PD; \
+             by:true adds credited CC BY; ccMixter is CC BY only) | library (your own folders) | \
+             generate{mood:calm|uplifting|tech|warm|pulse|ambient|piano|cinematic|inspiring|corporate|playful|lofi|chill|synthwave|\
+             darktech|suspense|news,tempo,key,minor,seed,intensity,drums} (made here, fitted to the project) | \
+             add{source:gen|path|openverse:<id>|ccmixter:<id>|archive:<id>|jamendo:<id> (from a search)|youtube:<url>, start, length} \
+             (youtube: that section of the video's sound, looped over the film) | mix{bed (LU vs voice, -20),gain (fixed dB),duck,attack, \
+             release,dip,fade_in,fade_out,offset (s into the track),loop_length (s of it to loop; 0 = all),crossfade (s at each loop), \
+             start_at,end_at (where in the film it plays; 0 = end),tone (dB, - darker + brighter),width (0 mono … 1.5 wide),loop} | \
              report (voice/bed/ducking/masking) | preview{from,to} (m4a to listen) | credits | remove.
-             """, ["project": P, "action": S, "query": S, "by": B, "n": I, "mood": S, "tempo": N, "key": S, "minor": B, "seed": I,
-                    "intensity": N, "drums": B, "source": S, "bed": N, "gain": N, "duck": N, "attack": N, "release": N, "dip": N,
-                    "fade_in": N, "fade_out": N, "offset": N, "loop": B, "from": N, "to": N], required: ["action"]),
+             """, ["project": P, "action": S, "query": S, "provider": S, "by": B, "n": I, "mood": S, "tempo": N, "key": S, "minor": B, "seed": I,
+                    "intensity": N, "drums": B, "source": S, "start": N, "length": N, "bed": N, "gain": N, "duck": N, "attack": N, "release": N,
+                    "dip": N, "fade_in": N, "fade_out": N, "offset": N, "loop_length": N, "crossfade": N, "start_at": N, "end_at": N, "tone": N,
+                    "width": N, "loop": B, "from": N, "to": N], required: ["action"]),
         tool("voice", "Booth takes. action transcribe (measure the read) | analyze | process (cleanup + mux; preset, settings {targetLUFS…}, output) | presets.",
              ["project": P, "action": S, "preset": S, "settings": O, "output": S, "which": S], required: ["action"]),
         tool("script_file", "Lines as a file. action save (linked .md) | export{path .md/.srt/.vtt/.txt} | list{dir}.",

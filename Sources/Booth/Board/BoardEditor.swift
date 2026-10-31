@@ -60,6 +60,7 @@ final class BoardEditorModel: ObservableObject {
     @Published var editingText: String?
     @Published var showLibrary = false
     @Published var showSaveToKit = false
+    @Published var showMusic = false
     /// Bumped when a kit changes, so the library re-reads kits.
     @Published var kitsVersion = 0
     @Published var enterPreset = "FadeIn"
@@ -1287,6 +1288,7 @@ struct BoardEditorHost: View {
         }
         .sheet(isPresented: $model.showLibrary) { BoardLibrary(model: model) }
         .sheet(isPresented: $model.showSaveToKit) { SaveToKitSheet(model: model) }
+        .sheet(isPresented: $model.showMusic) { BoardMusicSheet(state: model.state) }
         .onDisappear { model.close() }
     }
 }
@@ -1303,4 +1305,24 @@ struct BoardMode: BoothMode {
 /// The editor's playhead time (see `BoardEditorModel.now`).
 final class BoardClock: ObservableObject {
     @Published var time = 0.0
+}
+
+/// Board's music: the shared music panel (also in Booth's finishing panel) in a sheet.
+struct BoardMusicSheet: View {
+    let state: AppState
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Music").font(.title2.weight(.semibold))
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            .padding(16)
+            Form { MusicSection() }
+                .formStyle(.grouped)
+        }
+        .frame(width: 520, height: 640)
+        .environmentObject(state)
+    }
 }

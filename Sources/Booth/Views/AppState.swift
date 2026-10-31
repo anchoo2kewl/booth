@@ -68,6 +68,10 @@ final class AppState: ObservableObject {
     @Published var time: Double = 0
     @Published var playing = false
     @Published var listen: Listen = .composite { didSet { if oldValue != listen { reloadPlayer() } } }
+    /// Play back with the project's music under the take (as it'll be mixed). Recording never plays it.
+    @Published var withMusic = UserDefaults.standard.object(forKey: "playWithMusic") as? Bool ?? true {
+        didSet { if oldValue != withMusic { UserDefaults.standard.set(withMusic, forKey: "playWithMusic"); if recording == nil { reloadPlayer() } } }
+    }
     private var stopPlaybackAt: Double?
     private var timeObserver: Any?
 
@@ -564,7 +568,7 @@ final class AppState: ObservableObject {
         let mode = forceListen ?? listen
         Task {
             do {
-                let item = try await Playback.item(p, listen: mode, muting: muting)
+                let item = try await Playback.item(p, listen: mode, muting: muting, music: withMusic && muting == nil && recording == nil)
                 player.replaceCurrentItem(with: item)
                 await player.seek(to: CMTime(seconds: time, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
             } catch {
@@ -650,8 +654,9 @@ final class AppState: ObservableObject {
         Task {
             do {
                 // Full passes record over silence; punches play the take around the gap so you hear the run-up.
+                // never the music: the take is the voice alone
                 let item = try await Playback.item(p, listen: kind == .full ? .silent : (p.hasComposite ? .composite : .silent),
-                                                   muting: kind == .full ? nil : range)
+                                                   muting: kind == .full ? nil : range, music: false)
                 player.replaceCurrentItem(with: item)
                 try await Playback.waitUntilReady(item)
                 time = playFrom
@@ -845,7 +850,7 @@ final class AppState: ObservableObject {
 /// Builds what the player plays: the silent video plus whichever audio is being auditioned.
 @MainActor
 enum Playback {
-    static func item(_ p: Project, listen: AppState.Listen, muting: ClosedRange<Double>?) async throws -> AVPlayerItem {
+    static func item(_ p: Project, listen: AppState.Listen, muting: ClosedRange<Double>?, music: Bool = false) async throws -> AVPlayerItem {
         if listen == .reference, let ref = p.referencePath { return AVPlayerItem(url: URL(fileURLWithPath: ref)) }
         // The picture as Booth shows it: as-is, or rendered when the project needs it (a Stage look, an edit).
         let vo = try VoiceOverCompositor.forProject(p, preview: true)
@@ -864,6 +869,16 @@ enum Playback {
         case .composite: p.hasComposite ? p.compositeURL : nil
         case .processed: p.processedIsCurrent ? p.processedURL : (p.hasComposite ? p.compositeURL : nil)
         default: nil
+        }
+        // the music as it'll be mixed (ducked under this take), on its own track
+        if music, listen != .reference, FinishSettings.of(p).music.sourceID != nil,
+           let bed = try? await Task.detached(operation: { try MusicMix.playbackBed(p, ducked: listen != .silent) }).value {
+            let a = AVURLAsset(url: bed)
+            if let at = try? await a.loadTracks(withMediaType: .audio).first,
+               let ct = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
+                let aDur = try await a.load(.duration)
+                try? ct.insertTimeRange(CMTimeRange(start: .zero, duration: CMTimeMinimum(aDur, dur)), of: at, at: .zero)
+            }
         }
         let item: AVPlayerItem
         if let audioURL {

@@ -64,6 +64,8 @@ struct BoardToolbar: View {
                 Button { Task { _ = await model.renderPicture() } } label: { item("Render Picture", "film", compact: compact) }
                     .help("Booth, Cutting Room and export use the rendered picture; it's out of date after edits")
             }
+            Button { model.showMusic = true } label: { item("Music", "music.note", compact: compact) }
+                .help("Background music: make some, use your own, search free music, or loop a section of a YouTube video")
             Button { model.voiceInBooth() } label: { item("Voice it in Booth", "mic", compact: compact) }.help("Voice it in Booth")
             ExportButton(make: { model.exportModel() }, title: compact ? "" : "Export…").help("Export…")
         }
