@@ -87,7 +87,7 @@ enum MCPServer {
         tool("project", "One project in brief: tracks, lines, takes, transcript, finishing, look, undo depth.", ["project": P]),
         tool("overview", "What happens when (cached): segments with window, clicks, typing, shortcuts, on-screen text; speech; transcript excerpt. detail: brief|full; cursor pages.",
              ["project": P, "detail": S, "cursor": I]),
-        tool("look", "See frames as ONE small JPEG: contact sheet over from..to (count ≤16) or times, or one frame at `at` (crop [x,y,w,h] 0..1). width px; raw = source picture.",
+        tool("look", "See frames as ONE small JPEG: contact sheet over from..to (count ≤16) or times, or one frame at `at` (crop [x,y,w,h] 0..1). width px; raw = source picture. Board projects show the motion scene live.",
              ["project": P, "from": N, "to": N, "count": I, "times": A, "at": N, "crop": A, "width": I, "raw": B]),
         tool("transcript", "What's said, one line per sentence with times (from/to, cursor). make:true transcribes first.",
              ["project": P, "from": N, "to": N, "make": B, "cursor": I]),
@@ -664,6 +664,19 @@ enum MCPServer {
 
     static func look(_ p: Project, _ a: [String: Any]) throws -> Reply {
         let raw = a["raw"] as? Bool ?? false
+        if BoardProject.isBoard(p), !raw, a["crop"] == nil, let b = BoardProject.bundleURL(p), let m = try? MotionDocument.load(b) {
+            // A Board project: the motion scene as it is now (edits show before the picture is re-rendered).
+            let times: [Double]
+            if let at = MCPArgs.num(a["at"]) { times = [at] }
+            else if let ts = (a["times"] as? [Any])?.compactMap(MCPArgs.num), !ts.isEmpty { times = Array(ts.prefix(16)) }
+            else {
+                let from = MCPArgs.num(a["from"]) ?? 0, to = min(MCPArgs.num(a["to"]) ?? m.duration, m.duration)
+                times = LookSheet.spread(from: from, to: to, count: min(16, max(1, a["count"] as? Int ?? 6)))
+            }
+            let w = times.count == 1 ? min(1920, max(160, a["width"] as? Int ?? 960)) : min(640, max(120, a["width"] as? Int ?? 320))
+            let jpg = try motionLook(p, times: times, width: w)
+            return .image(jpg, "motion \(times.count == 1 ? "frame \(t(times[0]))" : "\(times.count) frames \(t(times.first!))…\(t(times.last!))") · \(jpg.count / 1024) KB (raw: the project's picture)")
+        }
         if let at = MCPArgs.num(a["at"]) {
             let w = min(1920, max(160, a["width"] as? Int ?? 960))
             var crop = (a["crop"] as? [Any])?.compactMap(MCPArgs.num) ?? []

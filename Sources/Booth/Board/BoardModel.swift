@@ -46,6 +46,9 @@ struct BoardDocument: Codable, Hashable {
     var motionBlur = true
     /// Seconds held after the last line.
     var tail: Double = 1.5
+    /// The bundle was attached to a project that has its own video: that stays the project's picture (Booth voices
+    /// it, Cutting Room edits it), and the motion render is used only for Board's preview and export.
+    var keepVideo: Bool?
 
     static let modeID = "board"
 
@@ -297,7 +300,8 @@ enum BoardProject {
         try redirect(p)
     }
 
-    /// Render the picture again if the scene changed, and fit the timeline to the scene's length.
+    /// Render the picture again if the scene changed, and fit the timeline to the scene's length (unless the
+    /// project keeps its own video).
     @MainActor
     static func renderIfNeeded(_ p: inout Project, progress: ((Double) -> Void)? = nil) async throws {
         guard var doc = document(p), let url = bundleURL(p), isStale(p) else { return }
@@ -307,9 +311,36 @@ enum BoardProject {
         try await MotionRender.movie(bundle: url, to: tmp, progress: progress)
         try? FileManager.default.removeItem(at: out)
         try FileManager.default.moveItem(at: tmp, to: out)
-        p.videoPath = out.path
-        p.videoDuration = m.duration
+        if doc.keepVideo != true {
+            p.videoPath = out.path
+            p.videoDuration = m.duration
+        }
         doc.renderedHash = hash(url)
         try p.setDocument(modeID, doc)
+    }
+
+    /// Attach a motion document to an existing project (a copy goes into `motion/`). The project keeps its video,
+    /// lines and takes; Board edits and exports the motion render under the project's voice.
+    static func attach(_ src: URL, to p: inout Project) throws {
+        _ = try MotionDocument.load(src)
+        let bundle = try MotionDocument.copy(src, into: p.dir.appendingPathComponent("motion"))
+        var doc = document(p) ?? BoardDocument(bundle: "")
+        doc.bundle = "motion/\(bundle.lastPathComponent)"
+        doc.keepVideo = !p.videoPath.isEmpty && p.videoPath != renderURL(p).path
+        doc.renderedHash = nil
+        let m = try MotionDocument.load(bundle)
+        doc.fps = m.fps
+        doc.outputHeight = m.height
+        try p.setDocument(modeID, doc)
+    }
+
+    /// What Board exports: the project with the motion render as its picture (the same project when the render
+    /// already is the picture).
+    static func pictureProject(_ p: Project) -> Project {
+        guard document(p)?.keepVideo == true, let b = bundleURL(p), let m = try? MotionDocument.load(b) else { return p }
+        var q = p
+        q.videoDuration = m.duration
+        q.videoPath = renderURL(p).path
+        return q
     }
 }

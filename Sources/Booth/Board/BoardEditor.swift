@@ -26,6 +26,9 @@ final class BoardEditorModel: ObservableObject {
     private let undoStack = UndoStack<Data>()
     private var saveTask: Task<Void, Never>?
     private var clock: Timer?
+    private var watch: Timer?
+    /// scene.json as last read or written here; a different file means someone else (MCP, the CLI) changed it.
+    private var onDisk: Data?
 
     static let presets = ["fade-in", "fade-out", "pop-in", "slide-in", "slide-out", "move-to", "draw-on", "draw-off", "type-on",
                           "words-in", "words-out", "swing", "stamp", "pulse", "bump", "shatter", "flow", "drift", "spin", "wobble", "shake"]
@@ -53,12 +56,34 @@ final class BoardEditorModel: ObservableObject {
             duration = p.duration
             await seek(0)
             state.modeUndo = { [weak self] undo in self?.step(undo: undo) ?? false }
+            onDisk = try? Data(contentsOf: d.sceneURL)
+            watch = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.reloadIfChangedOnDisk() }
+            }
         } catch {
             self.error = error.localizedDescription
         }
     }
 
+    /// Pick up edits made outside the editor (the MCP `motion` tool, `undo`), as one undoable step here.
+    private func reloadIfChangedOnDisk() {
+        guard saveTask == nil, let d = doc, let data = try? Data(contentsOf: d.sceneURL), data != onDisk,
+              let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        onDisk = data
+        undoStack.push(d.data, "Outside Edit")
+        var nd = d
+        nd.scene = o
+        doc = nd
+        Task {
+            try? await player?.reload(scene: o)
+            duration = player?.duration ?? duration
+            try? await player?.seek(time)
+            await refreshSelection()
+        }
+    }
+
     func close() {
+        watch?.invalidate()
         clock?.invalidate()
         state.modeUndo = nil
         flushSave()
@@ -189,8 +214,10 @@ final class BoardEditorModel: ObservableObject {
     }
 
     func flushSave() {
+        saveTask?.cancel()
+        saveTask = nil
         guard let d = doc else { return }
-        do { try d.save() } catch { state.message = "Saving the scene: \(error.localizedDescription)" }
+        do { try d.save(); onDisk = try? Data(contentsOf: d.sceneURL) } catch { state.message = "Saving the scene: \(error.localizedDescription)" }
         objectWillChange.send()
     }
 
@@ -240,38 +267,72 @@ final class BoardEditorModel: ObservableObject {
 
     /// A go-draw drawing as an SVG sprite (kept in the bundle's assets, linked back to go-draw).
     func addSprite(from drawing: GoDrawClient.Summary) async {
-        guard let bundle else { return }
-        let c = GoDrawClient.shared
+        await addSprites([drawing.id])
+    }
+
+    private func addSprites(_ ids: [String]) async {
+        guard var d = doc, !ids.isEmpty else { return }
         do {
-            var r = URLRequest(url: c.base.appendingPathComponent(drawing.id).appendingPathComponent("export.svg"))
-            r.setValue("Mozilla/5.0 (Macintosh) Booth", forHTTPHeaderField: "User-Agent")
-            let (data, _) = try await URLSession.shared.data(for: r)
-            let file = "assets/sprites/godraw-\(drawing.id).svg"
-            try FileManager.default.createDirectory(at: bundle.appendingPathComponent("assets/sprites"), withIntermediateDirectories: true)
-            try data.write(to: bundle.appendingPathComponent(file))
-            let svg = String(decoding: data.prefix(400), as: UTF8.self)
-            func attr(_ n: String) -> Double? {
-                guard let r = svg.range(of: "\(n)=\"([0-9.]+)\"", options: .regularExpression) else { return nil }
-                return Double(svg[r].split(separator: "\"")[1])
+            var ops: [[String: Any]] = []
+            for gid in ids {
+                let imp = try await MotionSprites.importDrawing(gid, into: &d)
+                var e = MotionSprites.element(imp, ["id": uniqueID("sprite")], doc: d)
+                if ops.contains(where: { (($0["element"] as? [String: Any])?["id"] as? String) == e["id"] as? String }) { e["id"] = "\(e["id"]!)-\(ops.count)" }
+                ops.append(["op": "add", "element": e])
+                ops.append(["op": "animate", "animation": ["target": e["id"]!, "preset": "pop-in", "start": (time * 100).rounded() / 100, "duration": 0.7]])
             }
-            let w = attr("width") ?? 400, h = attr("height") ?? 300
-            let asset = "godraw-\(drawing.id)"
-            var d = doc!
-            var assets = d.scene["assets"] as? [String: Any] ?? [:]
-            assets[asset] = ["type": "svg", "src": file, "width": w, "height": h, "pad": 20,
-                             "source": ["tool": "go-draw", "id": drawing.id, "url": c.viewURL(drawing.id).absoluteString, "title": drawing.title]]
-            d.scene["assets"] = assets
             doc = d
-            let id = uniqueID("sprite")
-            let fit = min(canvas.width * 0.4 / max(w - 40, 1), canvas.height * 0.4 / max(h - 40, 1), 1)
-            edit([["op": "add", "element": ["id": id, "type": "sprite", "name": drawing.title, "layer": "screen",
-                                             "props": ["x": canvas.width / 2 - (w - 40) * fit / 2, "y": canvas.height / 2 - (h - 40) * fit / 2,
-                                                       "w": (w - 40) * fit, "h": (h - 40) * fit, "asset": asset, "z": 30]]],
-                  ["op": "animate", "animation": ["target": id, "preset": "pop-in", "start": (time * 100).rounded() / 100, "duration": 0.7]]], name: "Add Sprite")
-            await select(id)
+            edit(ops, name: ids.count == 1 ? "Add Sprite" : "Add Sprites")
+            if let last = ops.last(where: { $0["op"] as? String == "add" }), let id = (last["element"] as? [String: Any])?["id"] as? String { await select(id) }
         } catch {
             state.message = "go-draw: \(error.localizedDescription)"
         }
+    }
+
+    /// Drawings made with "New Sprite in go-draw…" that haven't been imported yet (kept in the scene's meta).
+    var pendingSprites: [String] { (doc?.scene["meta"] as? [String: Any])?["pendingSprites"] as? [String] ?? [] }
+
+    /// A blank go-draw drawing opened in the browser; Import/Refresh brings it in once it's drawn.
+    func newSpriteInGoDraw() async {
+        let c = GoDrawClient.shared
+        do {
+            let title = "\(projectID) · sprite \(pendingSprites.count + 1)"
+            let id = try await c.create(title: title)
+            NSWorkspace.shared.open(c.editURL(id))
+            edit([["op": "meta", "props": ["pendingSprites": pendingSprites + [id]]]], name: "New go-draw Sprite")
+            state.message = "Draw it in go-draw, then Import/Refresh from go-draw."
+        } catch {
+            state.message = "go-draw: \(error.localizedDescription)"
+        }
+    }
+
+    /// Bring in drawn pending sprites, and re-export sprites whose drawing changed on go-draw.
+    func importAndRefresh() async {
+        guard var d = doc else { return }
+        flushSave()
+        var ready: [String] = [], waiting: [String] = []
+        for id in pendingSprites {
+            if let (dia, _, _) = try? await GoDrawClient.shared.fetch(id), !dia.elements.isEmpty { ready.append(id) } else { waiting.append(id) }
+        }
+        let before = d.data
+        let r = await MotionSprites.refresh(&d)
+        if !r.refreshed.isEmpty {
+            undoStack.push(before, "Refresh Sprites")
+            doc = d
+            scheduleSave()
+            try? await player?.reload(scene: d.scene)
+            try? await player?.seek(time)
+        }
+        if !ready.isEmpty {
+            await addSprites(ready)
+            edit([["op": "meta", "props": ["pendingSprites": waiting.isEmpty ? NSNull() as Any : waiting as Any]]], name: "Import Sprites")
+        }
+        var parts: [String] = []
+        if !ready.isEmpty { parts.append("imported \(ready.count)") }
+        if !r.refreshed.isEmpty { parts.append("refreshed \(r.refreshed.count)") }
+        if !waiting.isEmpty { parts.append("\(waiting.count) still empty on go-draw") }
+        if !r.failed.isEmpty { parts.append("failed: \(r.failed.joined(separator: "; "))") }
+        state.message = parts.isEmpty ? "Sprites are up to date." : "Sprites: " + parts.joined(separator: ", ") + "."
     }
 
     func loadDrawings() async {
@@ -349,7 +410,8 @@ final class BoardEditorModel: ObservableObject {
 
     func exportModel() -> ExportModel {
         ExportModel(state: state, formats: [.h264, .hevc, .prores422, .prores422HQ, .gif, .m4a, .wav, .mp3]) { [weak self] _ in
-            guard let self, let p = self.project else { throw VideoError.noVideoTrack }
+            guard let self, let p0 = self.project else { throw VideoError.noVideoTrack }
+            let p = BoardProject.pictureProject(p0)
             let comp = try VoiceOverCompositor.forProject(p)
             let f = FinishSettings.of(p)
             return ExportJob(project: p, compositor: comp, naturalFPS: BoardProject.document(p)?.fps,
@@ -407,6 +469,15 @@ struct BoardStartView: View {
                     Button("Open…") { openBundle() }.disabled(busy.value)
                 }.padding(6)
             }
+            if let p = state.project {
+                GroupBox("Attach to \(p.id)") {
+                    HStack {
+                        Text("Add a .boothmotion to this project. It keeps its video, lines and takes; Board exports the motion under its voice.")
+                        Spacer()
+                        Button("Attach…") { attachBundle(to: p.id) }.disabled(busy.value)
+                    }.padding(6)
+                }
+            }
             if busy.value { ProgressView().controlSize(.small) }
             Spacer()
         }
@@ -429,6 +500,28 @@ struct BoardStartView: View {
                 state.refreshProjects()
             } catch {
                 state.busy = nil
+                state.message = error.localizedDescription
+            }
+        }
+    }
+
+    private func attachBundle(to id: String) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.message = "Choose a .boothmotion folder to attach to \(id)"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        busy.value = true
+        Task { @MainActor in
+            defer { busy.value = false; state.busy = nil }
+            do {
+                var p = try ProjectStore.find(id)
+                try BoardProject.attach(url, to: &p)
+                state.busy = "Rendering \(url.lastPathComponent)…"
+                try await BoardProject.renderIfNeeded(&p)
+                p = try ProjectStore.save(p)
+                state.show(p)
+            } catch {
                 state.message = error.localizedDescription
             }
         }
@@ -496,8 +589,12 @@ struct BoardToolbar: View {
                         Button(d.title.isEmpty ? d.id : "\(d.title) (\(d.id))") { Task { await model.addSprite(from: d) } }
                     }
                 }
+                Divider()
+                Button("New Sprite in go-draw…") { Task { await model.newSpriteInGoDraw() } }
             }
             .fixedSize()
+            Button("Import/Refresh from go-draw") { Task { await model.importAndRefresh() } }
+                .help(model.pendingSprites.isEmpty ? "Re-export sprites whose go-draw drawing changed" : "Bring in \(model.pendingSprites.count) new drawing(s) and re-export changed sprites")
             .onAppear { Task { await model.loadDrawings() } }
             Button { model.duplicate() } label: { Image(systemName: "plus.square.on.square") }.help("Duplicate").disabled(model.selection == nil)
             Button { model.deleteSelection() } label: { Image(systemName: "trash") }.help("Delete").disabled(model.selection == nil)

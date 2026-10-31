@@ -459,7 +459,7 @@ final class AppState: ObservableObject {
         guard var p = project, recording == nil else { return }
         if !p.lines.isEmpty {
             let a = NSAlert()
-            a.messageText = "Replace the \(p.lines.count) lines in \(p.title)?"
+            a.messageText = "Replace the \(p.lines.count) lines in \(p.id)?"
             a.informativeText = "Lines from \(source) take their place. Your recordings stay as they are."
             a.addButton(withTitle: "Replace")
             a.addButton(withTitle: "Cancel")

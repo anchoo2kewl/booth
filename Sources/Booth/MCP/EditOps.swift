@@ -450,35 +450,47 @@ enum EditHistory {
         return d
     }
 
+    /// Snapshots, oldest first: `000012.json` is a project.json, `000013.scene.json` a Board scene.json.
     static func stack(_ p: Project, _ which: String) -> [URL] {
         ((try? FileManager.default.contentsOfDirectory(at: dir(p, which), includingPropertiesForKeys: nil)) ?? [])
             .filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 
-    static func push(_ data: Data, _ p: Project, _ which: String) throws {
-        let n = (stack(p, which).last.flatMap { Int($0.deletingPathExtension().lastPathComponent) } ?? 0) + 1
-        try data.write(to: dir(p, which).appendingPathComponent(String(format: "%06d.json", n)))
+    private static func number(_ u: URL) -> Int { Int(u.lastPathComponent.prefix { $0.isNumber }) ?? 0 }
+    private static func isScene(_ u: URL) -> Bool { u.lastPathComponent.hasSuffix(".scene.json") }
+
+    static func push(_ data: Data, _ p: Project, _ which: String, scene: Bool = false) throws {
+        let n = (stack(p, which).last.map(number) ?? 0) + 1
+        try data.write(to: dir(p, which).appendingPathComponent(String(format: scene ? "%06d.scene.json" : "%06d.json", n)))
         let s = stack(p, which)
         if s.count > limit { for u in s.prefix(s.count - limit) { try? FileManager.default.removeItem(at: u) } }
     }
 
-    /// Record the project as it was before an edit (and forget anything that was undone).
-    static func record(before data: Data, _ p: Project) throws {
-        try push(data, p, "undo")
+    /// Record the project (or, with `scene`, its Board scene.json) as it was before an edit, and forget anything
+    /// that was undone.
+    static func record(before data: Data, _ p: Project, scene: Bool = false) throws {
+        try push(data, p, "undo", scene: scene)
         for u in stack(p, "redo") { try? FileManager.default.removeItem(at: u) }
     }
 
     /// Step back (or forward) `steps` times. Returns how many steps were taken.
     static func step(_ p: Project, undo: Bool, steps: Int) throws -> Int {
-        let file = ProjectStore.fileURL(p.id)
         var done = 0
         for _ in 0..<max(1, steps) {
             guard let top = stack(p, undo ? "undo" : "redo").last else { break }
+            let scene = isScene(top)
+            let file: URL
+            if scene {
+                guard let b = BoardProject.bundleURL(try ProjectStore.find(p.id)) else { break }
+                file = b.appendingPathComponent("scene.json")
+            } else {
+                file = ProjectStore.fileURL(p.id)
+            }
             let current = try Data(contentsOf: file)
-            try push(current, p, undo ? "redo" : "undo")
+            try push(current, p, undo ? "redo" : "undo", scene: scene)
             let restored = try Data(contentsOf: top)
             try restored.write(to: file, options: .atomic)
-            ProjectStore.noteBaseline(p.id, restored)
+            if !scene { ProjectStore.noteBaseline(p.id, restored) }
             try FileManager.default.removeItem(at: top)
             done += 1
         }

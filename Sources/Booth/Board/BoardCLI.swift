@@ -9,6 +9,7 @@ import Foundation
 //   Booth board new <id|url|file> [lines.txt] [title]  a Board project from a diagram (auto-directed, rendered)
 //   Booth board open <bundle.boothmotion> [title]      a Board project around an existing motion document
 //   Booth board redirect <project>                     re-direct a diagram-made scene for the current lines
+//   Booth board attach <project> <bundle>              attach a motion document to a project (it keeps its video)
 //   Booth board render <project>                       re-render the picture if the scene changed
 //   Booth board export <project> <out.mp4> [height] [fps] [h264|hevc|prores]
 //   Booth board-test <out-dir>                         end-to-end check (set BOOTH_PROJECTS_DIR to a scratch folder)
@@ -32,7 +33,7 @@ enum BoardCLI {
     }
 
     private static func usage() -> Never {
-        print("usage: Booth board list | outline <ref> | create <spec.json> [title] | new <ref> [lines.txt] [title] | open <bundle> [title] | redirect <project> | render <project> | export <project> <out.mp4> [height] [fps] [codec]")
+        print("usage: Booth board list | outline <ref> | create <spec.json> [title] | new <ref> [lines.txt] [title] | open <bundle> [title] | attach <project> <bundle> | redirect <project> | render <project> | export <project> <out.mp4> [height] [fps] [codec]")
         exit(2)
     }
 
@@ -72,6 +73,13 @@ enum BoardCLI {
             try await BoardProject.renderIfNeeded(&p)
             try ProjectStore.save(p)
             print("re-directed \(p.id)")
+        case "attach":
+            guard r.count >= 2 else { usage() }
+            var p = try ProjectStore.find(r[0])
+            try BoardProject.attach(URL(fileURLWithPath: (r[1] as NSString).expandingTildeInPath), to: &p)
+            try await BoardProject.renderIfNeeded(&p)
+            try ProjectStore.save(p)
+            print("attached \(BoardProject.document(p)?.bundle ?? "") to \(p.id)\(BoardProject.document(p)?.keepVideo == true ? " (keeps its video)" : "")")
         case "render":
             guard let id = r.first else { usage() }
             var p = try ProjectStore.find(id)
@@ -108,6 +116,7 @@ enum BoardCLI {
         s.height = height
         s.fps = fps
         s.quality = .high
+        let p = BoardProject.pictureProject(p)
         let comp = try VoiceOverCompositor.forProject(p)
         let f = FinishSettings.of(p)
         let job = ExportJob(project: p, compositor: comp, naturalSize: nil, naturalFPS: BoardProject.document(p)?.fps,
