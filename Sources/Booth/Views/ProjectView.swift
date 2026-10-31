@@ -26,7 +26,7 @@ struct ProjectView: View {
             }
             .frame(minHeight: 320)
         }
-        .navigationTitle(state.project?.title ?? "Booth")
+        .navigationTitle(state.project?.id ?? "Booth")
     }
 }
 

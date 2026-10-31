@@ -56,7 +56,7 @@ struct ProjectMenu: View {
 
     var body: some View {
         Menu {
-            ForEach(state.projects) { p in Button(p.title) { state.openProject(p.id) } }
+            ForEach(state.projects) { p in Button(p.id) { state.openProject(p.id) } }
         } label: {
             Label(state.project?.title ?? "Projects", systemImage: "folder")
         }

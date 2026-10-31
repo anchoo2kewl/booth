@@ -156,7 +156,7 @@ private struct OptionsSection: View {
                 .help("The teleprompter and the recording controls are never recorded either way")
             if let p = state.project {
                 Picker("Save to", selection: $c.intoNewProject) {
-                    Text("This project (\(p.title))").tag(false)
+                    Text("This project (\(p.id))").tag(false)
                     Text("A new project").tag(true)
                 }
             } else {
@@ -205,7 +205,7 @@ private struct RecordingsList: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(state.project.map { "Recordings in \($0.title)" } ?? "Recordings").font(.headline)
+            Text(state.project.map { "Recordings in \($0.id)" } ?? "Recordings").font(.headline)
             let recs = state.project?.recordings ?? []
             if recs.isEmpty {
                 Text("Nothing recorded yet. Record, then voice it in Booth or edit it in Cutting Room.")

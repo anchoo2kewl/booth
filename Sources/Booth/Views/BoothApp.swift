@@ -209,7 +209,7 @@ struct Sidebar: View {
 
     private func confirmTrash(_ p: ProjectSummary) {
         let a = NSAlert()
-        a.messageText = "Move “\(p.title)” to the Trash?"
+        a.messageText = "Move “\(p.id)” to the Trash?"
         a.informativeText = "Its recordings go with it. The video\(p.script.map { " and \($0)" } ?? "") stay where they are."
         a.addButton(withTitle: "Move to Trash")
         a.addButton(withTitle: "Cancel")
@@ -223,7 +223,7 @@ struct ProjectRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack {
-                Text(project.title).lineLimit(1)
+                Text(project.id).fontWeight(.semibold).lineLimit(1)
                 Spacer()
                 if project.recorded {
                     Image(systemName: "waveform").foregroundStyle(.secondary).font(.caption)
