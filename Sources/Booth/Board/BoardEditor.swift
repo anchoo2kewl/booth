@@ -221,6 +221,7 @@ final class BoardEditorModel: ObservableObject {
     }
 
     func select(_ id: String?, extend: Bool = false) async {
+        keyFocus.focus()
         if extend, let id, selection != nil {
             if !selectionIDs.contains(id) { multi.append(id) }
         } else {
@@ -927,6 +928,7 @@ final class BoardEditorModel: ObservableObject {
     func shot(_ id: String) -> [String: Any]? { doc?.shots.first { $0["id"] as? String == id } }
 
     func selectShot(_ id: String?) async {
+        keyFocus.focus()
         selectedShot = id
         if id != nil { selection = nil; multi = []; selectedKey = nil; selectedAnim = nil }
         // Show the shot's framing: the camera is there once its move is done.
@@ -1006,7 +1008,7 @@ final class BoardEditorModel: ObservableObject {
     func zoomTimeline(_ factor: Double, around t: Double? = nil, width: Double) {
         let fit = width / max(duration, 0.1)
         let cur = pxPerSecond > 0 ? pxPerSecond : fit
-        let next = min(800, max(fit, cur * factor))
+        let next = min(max(800, fit * 4), max(fit, cur * factor))
         let anchor = t ?? time
         let frac = (anchor - viewStart) * cur / max(width, 1)
         pxPerSecond = abs(next - fit) < 0.5 ? 0 : next

@@ -65,8 +65,9 @@ struct BoardTimeline: View {
                        in: 0...max(0.01, model.duration - tw / px)).frame(width: 140).controlSize(.mini).help("Scroll the timeline")
             }
             Image(systemName: "minus.magnifyingglass").foregroundStyle(.secondary)
-            Slider(value: Binding(get: { log(px / fit) / log(800 / fit) },
-                                  set: { v in model.zoomTimeline(fit * pow(800 / fit, v) / px, width: tw) }),
+            let top = max(800, fit * 4)
+            Slider(value: Binding(get: { log(px / fit) / log(top / fit) },
+                                  set: { v in model.zoomTimeline(fit * pow(top / fit, v) / px, width: tw) }),
                    in: 0...1).frame(width: 130).controlSize(.mini)
             Image(systemName: "plus.magnifyingglass").foregroundStyle(.secondary)
             Button("Fit") { model.pxPerSecond = 0; model.viewStart = 0 }.controlSize(.mini)

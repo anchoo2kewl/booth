@@ -63,6 +63,11 @@ enum ControlActions {
                 if let path = req["snapshot"] as? String, let img = try? await p.frame(at: m.time, size: CGSize(width: 960, height: 540)) {
                     try? MotionRender.writePNG(img, to: URL(fileURLWithPath: path))
                 }
+                // The window's SwiftUI chrome (WebKit's layers come out empty this way; `snapshot` has the picture).
+                if let path = req["window"] as? String, let v = p.webView.window?.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+                    v.cacheDisplay(in: v.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+                }
                 return ["player": info, "frame": "\(p.webView.frame)", "window": p.webView.window != nil, "hidden": p.webView.isHiddenOrHasHiddenAncestor,
                         "superview": String(describing: type(of: p.webView.superview as Any))]
 

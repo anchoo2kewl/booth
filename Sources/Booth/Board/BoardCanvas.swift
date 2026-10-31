@@ -250,6 +250,7 @@ struct BoardCanvas: View {
     // MARK: Gestures
 
     private func changed(_ v: DragGesture.Value, _ s: Double, _ o: CGPoint) {
+        guard model.editingText == nil else { return }
         var d = drag.value
         d.translation = v.translation
         d.location = v.location
@@ -304,6 +305,7 @@ struct BoardCanvas: View {
     }
 
     private func ended(_ v: DragGesture.Value, _ s: Double, _ o: CGPoint) {
+        guard model.editingText == nil else { return }
         let d = drag.value
         drag.value = CanvasDrag()
         let shift = NSEvent.modifierFlags.contains(.shift)
@@ -442,7 +444,8 @@ struct BoardKeys: NSViewRepresentable {
     }
 }
 
-/// Text, code or TeX typed over the element itself. ⌘↩ or Done applies; Esc cancels.
+/// Text, code or TeX typed over the element itself. Return applies (⌘Return for code; ⌥Return adds a line), Esc
+/// cancels.
 struct InPlaceTextEditor: View {
     @ObservedObject var model: BoardEditorModel
     let id: String
@@ -456,22 +459,70 @@ struct InPlaceTextEditor: View {
         let size = max(11, min(48, (MotionDocument.num(model.doc?.props(id)["size"]) ?? 24) * scale * zoom))
         let r = rect ?? CGRect(x: 40, y: 40, width: 420, height: 120)
         VStack(alignment: .trailing, spacing: 4) {
-            TextEditor(text: $text.value)
-                .font(type == "text" ? .system(size: size) : .system(size: min(size, 22), design: .monospaced))
-                .scrollContentBackground(.hidden)
-                .padding(4)
+            FocusedTextView(text: $text.value, fontSize: type == "text" ? size : min(size, 22), mono: type != "text", commitOnReturn: type != "code",
+                            onCommit: { model.commitText(id, text.value) }, onCancel: { model.editingText = nil; model.keyFocus.focus() })
                 .background(Color(nsColor: .textBackgroundColor).opacity(0.94))
                 .overlay(Rectangle().strokeBorder(Color.accentColor, lineWidth: 2))
-                .frame(width: max(220, r.width + 16), height: max(size * 1.6 + 16, r.height + 16))
-                .onExitCommand { model.editingText = nil; model.keyFocus.focus() }
+                .frame(width: max(240, r.width + 16), height: max(size * 1.6 + 16, r.height + 16))
             HStack {
+                Text(type == "code" ? "⌘Return applies · Esc cancels" : "Return applies · ⌥Return new line · Esc cancels").font(.caption2).foregroundStyle(.white)
+                    .padding(.horizontal, 4).background(.black.opacity(0.55))
                 Button("Cancel") { model.editingText = nil; model.keyFocus.focus() }
-                Button("Done") { model.commitText(id, text.value) }.keyboardShortcut(.return, modifiers: [.command])
+                Button("Done") { model.commitText(id, text.value) }
             }
             .controlSize(.small)
         }
         .offset(x: r.minX - 8, y: r.minY - 8)
         .onAppear { text.value = model.textOf(id) }
+    }
+}
+
+/// A plain text view that takes focus when it appears (with everything selected).
+struct FocusedTextView: NSViewRepresentable {
+    @Binding var text: String
+    let fontSize: Double
+    let mono: Bool
+    let commitOnReturn: Bool
+    let onCommit: () -> Void
+    let onCancel: () -> Void
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: FocusedTextView
+        init(_ p: FocusedTextView) { parent = p }
+        func textDidChange(_ n: Notification) { if let tv = n.object as? NSTextView { parent.text = tv.string } }
+        func textView(_ tv: NSTextView, doCommandBy sel: Selector) -> Bool {
+            if sel == #selector(NSResponder.cancelOperation(_:)) { parent.onCancel(); return true }
+            if sel == #selector(NSResponder.insertNewline(_:)) {
+                let f = NSEvent.modifierFlags
+                if f.contains(.command) || (parent.commitOnReturn && !f.contains(.option) && !f.contains(.shift)) { parent.text = tv.string; parent.onCommit(); return true }
+            }
+            return false
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let sv = NSTextView.scrollableTextView()
+        sv.drawsBackground = false
+        let tv = sv.documentView as! NSTextView
+        tv.delegate = context.coordinator
+        tv.isRichText = false
+        tv.allowsUndo = true
+        tv.drawsBackground = false
+        tv.font = mono ? .monospacedSystemFont(ofSize: fontSize, weight: .regular) : .systemFont(ofSize: fontSize)
+        tv.string = text
+        tv.textContainerInset = NSSize(width: 4, height: 4)
+        DispatchQueue.main.async {
+            tv.window?.makeFirstResponder(tv)
+            tv.selectAll(nil)
+        }
+        return sv
+    }
+
+    func updateNSView(_ sv: NSScrollView, context: Context) {
+        context.coordinator.parent = self
+        if let tv = sv.documentView as? NSTextView, tv.string != text, tv.window?.firstResponder !== tv { tv.string = text }
     }
 }
 
