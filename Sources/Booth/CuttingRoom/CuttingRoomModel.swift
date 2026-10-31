@@ -47,6 +47,7 @@ final class CuttingRoomModel: ObservableObject {
     init(state: AppState) {
         self.state = state
         CuttingRoomCommands.current = self
+        Playheads.register(self, mode: "cuttingRoom")
         observer = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] t in
             MainActor.assumeIsolated {
                 guard let self else { return }

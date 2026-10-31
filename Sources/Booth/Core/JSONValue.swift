@@ -46,4 +46,9 @@ enum JSONValue: Codable, Hashable {
     func decode<T: Decodable>(_ type: T.Type) throws -> T {
         try JSONDecoder().decode(T.self, from: JSONEncoder().encode(self))
     }
+
+    /// From a JSONSerialization object (what MCP arguments arrive as).
+    init(decodingJSONObject obj: Any) throws {
+        self = try JSONDecoder().decode(JSONValue.self, from: JSONSerialization.data(withJSONObject: obj, options: [.fragmentsAllowed]))
+    }
 }

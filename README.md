@@ -65,13 +65,22 @@ scripts/install-models.sh       # whisper-cli, the base.en model, deep-filter
 claude mcp add booth -s user -- ~/Applications/Booth.app/Contents/MacOS/Booth mcp
 ```
 
-Tools:
+The MCP server is built so an agent can record, understand, edit and finish a long session without spending many tokens: replies are short text (capped near 6 KB, with a `cursor` to page on) or one small JPEG, a session is understood from a cached analysis instead of watched, and many edits go in one call.
 
-- **Projects:** `list_projects`, `create_project` (any video, with lines from `lines`, an `import` file, plain `text`, or `draft_from_audio`), `get_project`, `list_scripts`, `open_script`.
-- **Lines:** `edit_line`, `add_line`, `delete_line`, `split_line`, `merge_line`, `set_line_times`, `check_fit`, `save_script`, `export_script`.
-- **Audio:** `transcribe`, `analyze`, `presets`, `process_and_export`.
+| Tool | What it does |
+|---|---|
+| `list_projects`, `create_project`, `project` | Projects (from a video, a Stage recording or a `.md` script), and one project in brief. |
+| `overview` | What happens when: segments by window or scene, clicks, typing, shortcuts, on-screen text (OCR), speech, a transcript excerpt. Cached in the project's `.mcp/`. |
+| `look` | One contact-sheet JPEG over a range (or exact times), or one frame with an optional crop, through the finished look or the raw source. |
+| `transcript`, `search` | What's said, by sentence (`make: true` transcribes), and finding text across speech, screen text, window titles and lines. |
+| `draft_script`, `lines`, `check_fit` | Voice-over beats with time windows and syllable budgets; lines (get, set all in one call, add, split, merge, retime, edit); only the lines that don't fit. |
+| `edit`, `undo` | Many ops in one all-or-nothing step: cuts, cut by transcript text, fillers, pauses, speed, freeze, zooms, layouts, annotations, transitions, captions, music, leveler, fades, loudness, look. Every call is undoable (history on disk). |
+| `render_preview`, `export`, `job`, `send_to_booth` | A quick low-res preview with a contact sheet; full exports and hand-offs to Booth as background jobs. |
+| `find_music` | Audio files in `~/Music` and the project. |
+| `voice`, `script_file` | Booth takes (transcribe, analyze, process) and line files (save to `.md`, export `.srt`/`.vtt`/`.txt`, list scripts). |
+| `app` | Drives the running app over a local socket: status, open a project, switch mode, play, pause, seek, pick a line, open the teleprompter, start/pause/mark/stop recordings. |
 
-The app polls the project every second, so line edits show up in the teleprompter as soon as they're made.
+The old tool names (`edit_line`, `get_project`, `process_and_export`, …) still work. The app polls project.json every second, so changes made over MCP show up straight away.
 
 ## Checking changes
 

@@ -88,6 +88,8 @@ final class AppState: ObservableObject {
     }
 
     // MARK: Status
+    /// Bumped by the control socket to open the teleprompter window (only a view can call openWindow).
+    @Published var prompterRequests = 0
     @Published var busy: String?
     @Published var message: String?
     @Published var fits: [Int: ProjectStore.LineFit] = [:]
@@ -114,6 +116,11 @@ final class AppState: ObservableObject {
         })
         if let last = UserDefaults.standard.string(forKey: "lastProject"), let p = ProjectStore.load(last) {
             show(p)
+        }
+        // `Booth mcp` drives the running app through this socket (Core/Control.swift, ControlActions.swift).
+        ControlServer.shared.start { [weak self] req in
+            guard let self else { return ["error": "The app is closing"] }
+            return await ControlActions.handle(req, state: self)
         }
     }
 
@@ -154,8 +161,9 @@ final class AppState: ObservableObject {
 
     func refreshProjects() {
         let all = ProjectStore.list()
-        // The list is ordered by short name, naturally, so a series sits together in order.
-        let fresh = all.map(ProjectSummary.init).sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
+        // By short name in natural order, so ciso-ep1 … ciso-ep8 sit together and in sequence.
+        let fresh = all.map(ProjectSummary.init)
+            .sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
         if fresh != projects { projects = fresh }
         let ids = Set(all.map(\.id))
         let paths = Set(all.compactMap(\.scriptPath))

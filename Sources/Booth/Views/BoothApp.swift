@@ -81,6 +81,7 @@ extension BoothApp {
 /// The window's content: whichever mode is active, with the mode switcher in the toolbar.
 struct RootView: View {
     @EnvironmentObject var state: AppState
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         // The project list stays in every mode, so any project is one click away whatever you're doing.
@@ -96,6 +97,7 @@ struct RootView: View {
             .sheet(isPresented: $state.showNewProject) { NewProjectSheet().environmentObject(state) }
             .sheet(isPresented: $state.showPasteLines) { PasteLinesSheet().environmentObject(state) }
             .overlay(alignment: .bottom) { StatusBar() }
+            .onChange(of: state.prompterRequests) { openWindow(id: "prompter") }
     }
 }
 
@@ -233,7 +235,7 @@ struct Sidebar: View {
 
     private func confirmTrash(_ p: ProjectSummary) {
         let a = NSAlert()
-        a.messageText = "Move “\(p.title)” to the Trash?"
+        a.messageText = "Move “\(p.id)” to the Trash?"
         a.informativeText = "Its recordings go with it. The video\(p.script.map { " and \($0)" } ?? "") stay where they are."
         a.addButton(withTitle: "Move to Trash")
         a.addButton(withTitle: "Cancel")
@@ -247,14 +249,11 @@ struct ProjectRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack {
-                Text(project.id).font(.body.weight(.medium)).lineLimit(1)
+                Text(project.id).fontWeight(.semibold).lineLimit(1)
                 Spacer()
                 if project.recorded {
                     Image(systemName: "waveform").foregroundStyle(.secondary).font(.caption)
                 }
-            }
-            if project.title != project.id {
-                Text(project.title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Text("\(ScriptParser.format(project.duration)) · \(project.lineCount) line\(project.lineCount == 1 ? "" : "s")\(project.script.map { " · \($0)" } ?? "")")
                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
