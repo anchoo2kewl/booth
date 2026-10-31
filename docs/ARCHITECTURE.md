@@ -258,8 +258,10 @@ Background music for every mode, mixed by finishing.
   mood, tempo, key, minor, seed, length, intensity, drums, sections}`, `add {project, source: "gen" | path |
   "openverse:<id>", allow_attribution?, bpm?}`, `mix {project, auto, bed, gain, duck, attack, release, hold, dip,
   fade_in, fade_out, offset, loop}`, `report {project}`, `preview {project, from, to}`, `credits {project}`,
-  `remove {project}`. Results are small: lists as `cols` + `rows`, numbers to one decimal. To expose it over MCP,
-  register one `music` tool whose input is `{action, …args}` and return `MusicAPI.json(try MusicAPI.call(action, args))`.
+  `remove {project}`. Results are small: lists as `cols` + `rows`, numbers to two decimals. The MCP `music` tool is
+  exactly this (`{action, …args}`, the project defaulting to the latest), and the `edit` op `music{file | generate{…},
+  bed_db, volume_db, dip_db, duck, duck_db, fade_in, fade_out, offset, loop, remove}` goes through `MusicMix.use` /
+  `useGenerated` (setting `volume_db` turns auto-balance off).
 - **UI.** `MusicSection` (inside `FinishAudioSection`): Make / Library / Search, the balance, ducking, dip and fades,
   **Check the Mix** and a 15 s **Listen**.
 

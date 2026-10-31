@@ -13,7 +13,11 @@ enum MusicAPI {
         }
     }
 
-    static func r1(_ v: Double?) -> Any { v.map { ($0 * 10).rounded() / 10 } ?? NSNull() }
+    /// At most two decimals, as a decimal number so JSON prints 254.7 rather than 254.69999999999999.
+    static func r1(_ v: Double?) -> Any {
+        guard let v, v.isFinite else { return NSNull() }
+        return NSDecimalNumber(string: String(format: "%.2f", v))
+    }
 
     static func double(_ a: [String: Any], _ k: String) -> Double? {
         if let d = a[k] as? Double { return d }

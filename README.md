@@ -90,7 +90,7 @@ The MCP server is built so an agent can record, understand, edit and finish a lo
 | `draft_script`, `lines`, `check_fit` | Voice-over beats with time windows and syllable budgets; lines (get, set all in one call, add, split, merge, retime, edit); only the lines that don't fit. |
 | `edit`, `undo` | Many ops in one all-or-nothing step: cuts, cut by transcript text, fillers, pauses, speed, freeze, zooms, layouts, annotations, transitions, captions, music, leveler, fades, loudness, look. Every call is undoable (history on disk). |
 | `render_preview`, `export`, `job`, `send_to_booth` | A quick low-res preview with a contact sheet; full exports and hand-offs to Booth as background jobs. |
-| `find_music` | Audio files in `~/Music` and the project. |
+| `music`, `find_music` | Background music: free search (Openverse, CC0/PD; CC BY with credit), the library, beds made in Booth fitted to the project, balance against the voice (LU under it), ducking, voice-band dip, a mix report (masking, levels) and a short listen. `find_music` lists audio files in `~/Music` and the project. The `edit` op `music{file \| generate{…}, bed_db, volume_db, …}` sets music as part of a bigger edit. |
 | `voice`, `script_file` | Booth takes (transcribe, analyze, process) and line files (save to `.md`, export `.srt`/`.vtt`/`.txt`, list scripts). |
 | `app` | Drives the running app over a local socket: status, open a project, switch mode, play, pause, seek, pick a line, open the teleprompter, start/pause/mark/stop recordings. |
 
