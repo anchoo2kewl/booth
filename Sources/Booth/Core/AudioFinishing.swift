@@ -22,7 +22,7 @@ struct LevelerSettings: Codable, Hashable {
 
 struct DuckSettings: Codable, Hashable {
     var enabled = true
-    var depthDb = 12.0
+    var depthDb = 8.0
     /// Seconds to duck once the voice starts / to recover once it stops (10→90%).
     var attack = 0.15
     var release = 0.8
@@ -33,11 +33,23 @@ struct DuckSettings: Codable, Hashable {
 struct MusicSettings: Codable, Hashable {
     /// The MediaSource on the timeline's music track, if any.
     var sourceID: String?
+    /// Gain on the music file, dB, when `autoBalance` is off.
     var gainDb = -20.0
+    /// Set the bed from the voice: the music sits `bedDb` LU under the voice's loudness while speaking (MusicMix).
+    var autoBalance = true
+    var bedDb = -20.0
+    /// A gentle dip on the music in the voice's presence band (around 3 kHz), dB; 0 = off.
+    var voiceDipDb = -3.0
+    /// Seconds into the music file to start from.
+    var startOffset = 0.0
     var loop = true
     var fadeIn = 1.0
     var fadeOut = 2.5
     var duck = DuckSettings()
+    /// The generator spec, when the bed was made in Booth (so it can be re-rolled or follow edits).
+    var generated: MusicSpec?
+    /// Tempo, when known: loops are cut on whole bars.
+    var bpm: Double?
 }
 
 /// Per-project finishing: audio, captions and export choices. Stored in `documents["finish"]`.
@@ -233,27 +245,10 @@ enum AudioFinishing {
         return out
     }
 
-    /// The finished soundtrack: `voice` levelled, music mixed in under it (ducked), fades, and a peak guard.
+    /// The finished soundtrack, mono (see `mix` for the stereo version every export uses).
     static func finish(voice: AudioBuffer, music: [Float]?, settings s: FinishSettings) throws -> AudioBuffer {
-        var v = voice
-        // The voice chain has already set the loudness; finishing keeps it there.
-        let target = Loudness.integrated(voice.samples, fs: voice.sampleRate)
-        if s.leveler.enabled { v = try LevelerEffect(settings: s.leveler).process(v) }
-        var out = v.samples
-        if let music, !music.isEmpty {
-            var m = musicBed(music, length: out.count, loop: s.music.loop, fs: v.sampleRate)
-            DSP.applyGain(&m, db: s.music.gainDb)
-            FadeEffect.apply(&m, fs: v.sampleRate, fadeIn: s.music.fadeIn, fadeOut: s.music.fadeOut)
-            m = Ducker.duck(music: m, voice: v.samples, fs: v.sampleRate, s: s.music.duck)
-            for i in out.indices { out[i] += m[i] }
-        }
-        if target.isFinite {
-            let now = Loudness.integrated(out, fs: v.sampleRate)
-            if now.isFinite { DSP.applyGain(&out, db: max(-12, min(12, target - now))) }
-        }
-        FadeEffect.apply(&out, fs: v.sampleRate, fadeIn: s.fadeIn, fadeOut: s.fadeOut)
-        if DSP.truePeakDb(out) > -1 { DSP.limit(&out, fs: v.sampleRate, ceilingDb: -1, lookaheadMs: 5, releaseMs: 80) }
-        return AudioBuffer(samples: out, sampleRate: v.sampleRate)
+        let m = music.map { StereoBuffer(left: $0, right: $0, sampleRate: voice.sampleRate) }
+        return AudioBuffer(samples: try mix(voice: voice, music: m, settings: s).out.mono, sampleRate: voice.sampleRate)
     }
 
     /// The project's music bed source (mono at `rate`), if one is set.
@@ -283,6 +278,8 @@ enum AudioFinishing {
         }
         var s = FinishSettings.of(p)
         s.music.sourceID = id
+        s.music.generated = nil
+        s.music.startOffset = 0
         FinishSettings.save(s, to: &p)
         p.timeline.sources.removeAll { $0.id.hasPrefix("music-") && $0.id != id }
     }
@@ -292,7 +289,9 @@ enum AudioFinishing {
         p.timeline.sources.removeAll { $0.id.hasPrefix("music-") }
         var s = FinishSettings.of(p)
         s.music.sourceID = nil
+        s.music.generated = nil
         FinishSettings.save(s, to: &p)
+        p.credits.removeAll { $0.role == "music" }
     }
 }
 
