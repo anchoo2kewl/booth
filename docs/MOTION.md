@@ -13,6 +13,7 @@ my-video.boothmotion/
     index.html          boots the player; loads ../scene.json unless the host calls load()
     player.js           the runtime (window.boothMotion)
     gsap.min.js         vendored GSAP 3 (easing + play clock)
+    vendor/             (features 2) Prism (code tokens), KaTeX (TeX) with its fonts
   assets/
     sprites/*.svg       SVG sprites (e.g. exported from go-draw)
     fonts/*.woff2
@@ -77,9 +78,13 @@ around the drawing inside the file (go-draw exports add 20 px), which the player
 | `text` | `text` (or `spans: [{text, color?, weight?}]`), `font`, `size`, `weight`, `color`, `align` (`left`/`center`/`right`; with `w` set, it aligns inside that box), `letterSpacing` (em), `lineHeight` (px), `uppercase`, `chars` (number of characters shown, for typing; −1 = all), `caret` (colour, a typing cursor) |
 | `sprite` | `asset` |
 | `shape` | `shape` (`rect`/`ellipse`), `fill`, `stroke`, `strokeWidth`, `radius`, `dash` ([on, off] → dashed border), `shadow` (theme key or CSS) |
-| `path` | `d` (SVG path data, element-local coordinates), `stroke`, `strokeWidth`, `dash` ([on, off]), `cap`, `arrow` (bool, end arrowhead), `draw` (0–1 drawn fraction) |
+| `path` | `d` (SVG path data, element-local coordinates), `stroke`, `strokeWidth`, `dash` ([on, off]), `cap`, `arrow` (bool, end arrowhead), `draw` (0–1 drawn fraction); features 2: `fill`, `fillOpacity` |
 | `group` | none: a container whose children move with it |
 | `image` | `src` |
+| `code` | features 2: `code`, `lang`, `size` (28), `font` (theme key or CSS; default a monospace), `lineHeight`, `padding`, `lineNumbers`, `theme` (`dark`/`light`), `palette` (colours by token type), `bg` (`none` for no panel), `radius`, `focusColor`, `chars` (type-on). `w`/`h` default to the content. |
+| `math` | features 2: `tex` (KaTeX), `size` (56), `color`, `display` (true). `w`/`h` default to the content. |
+| `axes` | features 2: `w`, `h` (pixels), `xRange`, `yRange` ([min, max, step]), `stroke`, `strokeWidth`, `ticks`, `labels`, `labelSize`, `labelColor`, `grid`, `arrows`, `xLabel`, `yLabel`, `draw` |
+| `graph` | features 2: `fn` (y of x: `sin(x)`, `0.5*x^2-1`; Math functions, `pi`, `e`), `axes` (default: its parent, which should be the axes), `xRange` ([a, b], default the axes'), `samples`, `stroke`, `strokeWidth`, `draw`, `dot` ({r, color} or false), `dotT` (0–1 across x: where the dot is) |
 
 ## Animations
 
@@ -96,7 +101,7 @@ expands into tracks or a per-frame effect). Both forms are editable.
 **Tracks**: `prop → [[time, value, ease?], ...]`. The ease (any GSAP ease string, default `power2.inOut`)
 shapes the segment *arriving* at that key. Before the first key a prop holds the first key's value; after the
 last key, the last value. Keys from every animation on the same element and prop are merged by time.
-Animatable props: `x, y, rotation, scale, scaleX, scaleY, rotateY, opacity, draw, chars, blur`.
+Animatable props: `x, y, rotation, scale, scaleX, scaleY, rotateY, opacity, draw, chars, blur`, and (features 2) `dotT`.
 
 **Presets** (`start`, `duration`, `ease`, `params`):
 
@@ -119,6 +124,23 @@ Animatable props: `x, y, rotation, scale, scaleX, scaleY, rotateY, opacity, draw
 | `spin` | constant rotation | `speed` (deg/s) |
 | `wobble` | sine rotation | `amp` 7, `freq` 3.2 |
 | `shake` | positional shake that decays | `amp` 8, `freq` 60 |
+
+**Features 2: manim-style presets.** Names are case-insensitive, so manim's own (`Write`, `Create`, `FadeIn`,
+`Transform`, `Indicate`, `Circumscribe`) work as written. Everything is still a pure function of t.
+
+| preset | does | params (defaults) |
+|---|---|---|
+| `write` | text, code and math: each glyph's outline is drawn, then filled, one after another (a code panel fades up first); paths, axes and graphs draw on (a path's fill comes up at the end) | |
+| `create` | shapes: the outline draws round, then the fill comes up; paths, axes, graphs: draw on; text, code, math: as `write` | `color` (outline) |
+| `fade-in` / `fade-out` | now also shift while fading (manim's `FadeIn(shift=…)`) | `dx`, `dy` |
+| `transform` | morph to a next state, `params.to`: **code** (a token diff: kept tokens glide to their new place, removed ones fade and shrink, added ones grow in), **math** (TeX: matching symbols move, the rest fade), **graph** (`to` is the next f(x): the curve bends), **path** (`to` is the next `d`: both outlines are resampled and the closed ones aligned), other elements (`to` {x, y, scale, rotation, opacity}) | `to`; chain several for several states |
+| `indicate` | scale up and back, tinted (text and math) or glowing | `scale` 1.2, `color` |
+| `circumscribe` | a frame passes round the element like a flash | `color`, `buff` 14, `width` 5, `shape` (`rect`/`circle`) |
+| `focus` / `unfocus` | code: a box glides to `lines` ([first, last] or one, 1-based) and the rest dims; `unfocus` clears it | `lines`, `dim` 0.28 |
+| `trace` | graph: the dot runs along the curve | `from` 0, `to` 1 |
+
+A player says what it supports in `boothMotion.features` (absent = 1). Booth gives a bundle its own newer player
+when an edit first uses a features-2 element or preset; the API stays version 1.
 
 ## Camera
 
@@ -155,6 +177,7 @@ informational: editors show them on the timeline; the player ignores them.
 
 ```ts
 boothMotion.apiVersion            // 1
+boothMotion.features              // 2 (code, math, axes/graph, manim-style presets); absent in older players
 boothMotion.ready: Promise<void>  // resolves after the first successful load (fonts + sprites decoded)
 boothMotion.load(scene: object | string /* URL */, opts?: { baseURL?: string }): Promise<void>
 boothMotion.duration: number      // seconds

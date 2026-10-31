@@ -427,7 +427,11 @@
       "shape",
       "path",
       "group",
-      "image"
+      "image",
+      "code",
+      "math",
+      "axes",
+      "graph"
      ]
     },
     "name": {
@@ -609,6 +613,145 @@
       },
       "clip": {
        "type": "boolean"
+      },
+      "code": {
+       "type": "string",
+       "description": "code: the source shown (its first state)"
+      },
+      "lang": {
+       "type": "string",
+       "description": "code: python, javascript, typescript, swift, go, rust, bash, json, sql, yaml (anything else is plain)"
+      },
+      "theme": {
+       "enum": [
+        "dark",
+        "light"
+       ],
+       "description": "code: palette (default dark)"
+      },
+      "palette": {
+       "type": "object",
+       "additionalProperties": {
+        "type": "string"
+       },
+       "description": "code: colours by token type (keyword, string, comment, number, function, …, bg, focus, lineNo)"
+      },
+      "bg": {
+       "type": "string",
+       "description": "theme colour key or CSS colour/gradient"
+      },
+      "padding": {
+       "type": "number"
+      },
+      "lineNumbers": {
+       "type": "boolean"
+      },
+      "focusColor": {
+       "type": "string",
+       "description": "theme colour key or CSS colour/gradient"
+      },
+      "tex": {
+       "type": "string",
+       "description": "math: TeX (rendered with the vendored KaTeX)"
+      },
+      "display": {
+       "type": "boolean",
+       "description": "math: display style (default true)"
+      },
+      "xRange": {
+       "type": "array",
+       "items": {
+        "type": "number"
+       },
+       "minItems": 2,
+       "maxItems": 3,
+       "description": "[min, max, step]"
+      },
+      "yRange": {
+       "type": "array",
+       "items": {
+        "type": "number"
+       },
+       "minItems": 2,
+       "maxItems": 3,
+       "description": "[min, max, step]"
+      },
+      "ticks": {
+       "type": "boolean"
+      },
+      "labels": {
+       "type": "boolean"
+      },
+      "labelSize": {
+       "type": "number"
+      },
+      "labelColor": {
+       "type": "string",
+       "description": "theme colour key or CSS colour/gradient"
+      },
+      "grid": {
+       "type": "boolean"
+      },
+      "gridColor": {
+       "type": "string",
+       "description": "theme colour key or CSS colour/gradient"
+      },
+      "arrows": {
+       "type": "boolean"
+      },
+      "xLabel": {
+       "type": "string"
+      },
+      "yLabel": {
+       "type": "string"
+      },
+      "axes": {
+       "type": "string",
+       "description": "graph: the axes element it's drawn on (default: its parent)"
+      },
+      "fn": {
+       "type": "string",
+       "description": "graph: y as a function of x, e.g. sin(x), 0.5*x^2-1 (Math functions, pi, e)"
+      },
+      "samples": {
+       "type": "number"
+      },
+      "dot": {
+       "oneOf": [
+        {
+         "type": "boolean"
+        },
+        {
+         "type": "object",
+         "properties": {
+          "r": {
+           "type": "number"
+          },
+          "color": {
+           "type": "string",
+           "description": "theme colour key or CSS colour/gradient"
+          }
+         }
+        }
+       ],
+       "description": "graph: a dot on the curve at dotT (shown once dotT is set or traced)"
+      },
+      "dotT": {
+       "type": "number",
+       "minimum": 0,
+       "maximum": 1,
+       "description": "graph: where the dot is, 0–1 across the graph's x range"
+      },
+      "fillOpacity": {
+       "type": "number",
+       "minimum": 0,
+       "maximum": 1
+      },
+      "vw": {
+       "type": "number"
+      },
+      "vh": {
+       "type": "number"
       }
      }
     }
@@ -649,8 +792,24 @@
       "drift",
       "spin",
       "wobble",
-      "shake"
-     ]
+      "shake",
+      "write",
+      "create",
+      "transform",
+      "indicate",
+      "circumscribe",
+      "focus",
+      "unfocus",
+      "trace",
+      "Write",
+      "Create",
+      "FadeIn",
+      "FadeOut",
+      "Transform",
+      "Indicate",
+      "Circumscribe"
+     ],
+     "description": "manim names (Write, Create, FadeIn, FadeOut, Transform, Indicate, Circumscribe) are accepted in any case; Transform takes params.to (code, TeX, f(x) or path d)"
     },
     "start": {
      "type": "number"
@@ -678,7 +837,8 @@
        "opacity",
        "draw",
        "chars",
-       "blur"
+       "blur",
+       "dotT"
       ]
      },
      "additionalProperties": {

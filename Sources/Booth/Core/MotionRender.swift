@@ -94,7 +94,7 @@ enum MotionRender {
 ///   Booth motion-edit <bundle> <ops.json>            apply ops (see MotionDocument) and save
 enum MotionCLI {
     static func run(_ cmd: String, _ a: [String]) -> Bool {
-        guard ["motion-frame", "motion-render", "motion-sheet", "motion-outline", "motion-edit", "motion-test"].contains(cmd) else { return false }
+        guard ["motion-frame", "motion-render", "motion-sheet", "motion-outline", "motion-edit", "motion-test", "motion-manim-test"].contains(cmd) else { return false }
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
         Task { @MainActor in
@@ -158,6 +158,8 @@ enum MotionCLI {
             let ops = try JSONSerialization.jsonObject(with: try Data(contentsOf: URL(fileURLWithPath: a[1]))) as? [[String: Any]] ?? []
             for line in try d.apply(ops) { print(line) }
             try d.save()
+        case "motion-manim-test":
+            try await MotionManimTests.run(a)
         case "motion-test":
             try await MotionTests.run(a)
         default:

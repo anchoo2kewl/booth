@@ -30,8 +30,11 @@ final class BoardEditorModel: ObservableObject {
     /// scene.json as last read or written here; a different file means someone else (MCP, the CLI) changed it.
     private var onDisk: Data?
 
-    static let presets = ["fade-in", "fade-out", "pop-in", "slide-in", "slide-out", "move-to", "draw-on", "draw-off", "type-on",
-                          "words-in", "words-out", "swing", "stamp", "pulse", "bump", "shatter", "flow", "drift", "spin", "wobble", "shake"]
+    static let presets = ["Write", "Create", "FadeIn", "Indicate", "Circumscribe", "fade-in", "fade-out", "pop-in", "slide-in", "slide-out", "move-to",
+                          "draw-on", "draw-off", "type-on", "words-in", "words-out", "swing", "stamp", "pulse", "bump", "shatter", "flow", "drift",
+                          "spin", "wobble", "shake", "trace"]
+    /// Types whose content can morph (Transform) into a next state.
+    static let morphable: [String: String] = ["code": "code", "math": "tex", "graph": "fn", "path": "d"]
     static let moves = ["push-in", "pull-back", "track", "whip", "crash-zoom", "drift", "orbit", "tilt", "ease", "cut"]
 
     init(state: AppState, projectID: String) {
@@ -159,9 +162,16 @@ final class BoardEditorModel: ObservableObject {
         undoStack.push(before, name)
         doc = d
         scheduleSave()
-        let live = ops.allSatisfy { ($0["op"] as? String) == "set" && $0["name"] == nil && $0["parent"] == nil && $0["layer"] == nil }
+        // New kinds of elements and presets need a newer player than an older bundle shipped with.
+        let upgraded = MotionDocument.needsV2(ops) && ((try? d.upgradePlayer()) ?? false)
+        let live = !upgraded && ops.allSatisfy { ($0["op"] as? String) == "set" && $0["name"] == nil && $0["parent"] == nil && $0["layer"] == nil }
         Task {
-            if live {
+            if upgraded, let p = player {
+                // reload the page so the new player script runs
+                try? await p.load(scene: try? JSONSerialization.data(withJSONObject: d.scene))
+                duration = p.duration
+                try? await p.seek(time)
+            } else if live {
                 for op in ops { if let id = op["id"] as? String, let props = op["props"] as? [String: Any] { try? await player?.setProps(id, props) } }
                 try? await player?.seek(time)
             } else {
@@ -245,6 +255,61 @@ final class BoardEditorModel: ObservableObject {
                                                    "fill": "rgba(46,125,91,0.12)", "stroke": "#2E7D5B", "strokeWidth": 3, "radius": 18, "z": 40]]]],
              name: "Add Shape")
         Task { await select(id) }
+    }
+
+    /// Code, typed on line by line (Write), highlighted by a small vendored tokenizer.
+    func addCode() {
+        let id = uniqueID("code")
+        edit([["op": "add", "element": ["id": id, "type": "code", "layer": "screen",
+                                         "props": ["x": canvas.width * 0.08, "y": canvas.height * 0.2, "lang": "python", "size": 30, "lineNumbers": true, "z": 40,
+                                                   "code": "def greet(name):\n    return f\"Hello, {name}\""]]],
+              ["op": "animate", "animation": ["target": id, "preset": "Write", "start": (time * 100).rounded() / 100, "duration": 1.6]]], name: "Add Code")
+        Task { await select(id) }
+    }
+
+    /// TeX through KaTeX, written on.
+    func addMath() {
+        let id = uniqueID("math")
+        edit([["op": "add", "element": ["id": id, "type": "math", "layer": "screen",
+                                         "props": ["x": canvas.width * 0.55, "y": canvas.height * 0.2, "tex": "a^2 + b^2 = c^2", "size": 72, "color": "ink", "z": 40]]],
+              ["op": "animate", "animation": ["target": id, "preset": "Write", "start": (time * 100).rounded() / 100, "duration": 1.4]]], name: "Add Math")
+        Task { await select(id) }
+    }
+
+    /// Axes with a graph inside, both drawn on, and a dot that traces the curve.
+    func addGraph() {
+        let ax = uniqueID("axes"), g = uniqueID("graph"), t0 = (time * 100).rounded() / 100
+        edit([["op": "add", "element": ["id": ax, "type": "axes", "layer": "screen",
+                                         "props": ["x": canvas.width * 0.5, "y": canvas.height * 0.45, "w": 720, "h": 400, "xRange": [-4, 4, 1], "yRange": [-2, 2, 1], "stroke": "ink", "z": 30]]],
+              ["op": "add", "element": ["id": g, "type": "graph", "parent": ax, "props": ["fn": "sin(x)", "stroke": "accent", "strokeWidth": 5, "dot": ["r": 10]]]],
+              ["op": "animate", "animation": ["target": ax, "preset": "Create", "start": t0, "duration": 1.0]],
+              ["op": "animate", "animation": ["target": g, "preset": "Create", "start": t0 + 1, "duration": 1.4]],
+              ["op": "animate", "animation": ["target": g, "preset": "trace", "start": t0 + 2.6, "duration": 2.4]]], name: "Add Graph")
+        Task { await select(g) }
+    }
+
+    /// The selection's content as it is at the end (after its last Transform).
+    func lastState(_ id: String) -> String {
+        guard let e = doc?.element(id), let key = Self.morphable[e["type"] as? String ?? ""] else { return "" }
+        let morphs = (doc?.animations ?? []).filter { $0["target"] as? String == id && ($0["preset"] as? String)?.lowercased() == "transform" }
+            .sorted { ($0["start"] as? Double ?? 0) < ($1["start"] as? Double ?? 0) }
+        return (morphs.last?["params"] as? [String: Any])?["to"] as? String ?? (e["props"] as? [String: Any])?[key] as? String ?? ""
+    }
+
+    /// Morph the selection to a next state at the playhead (code: kept tokens glide; math: matching symbols move;
+    /// graph: the curve bends; path: the outline reshapes).
+    func morphToNext(_ next: String, duration: Double = 1.4) {
+        guard let id = selection, !next.isEmpty else { return }
+        edit([["op": "morph", "id": id, "to": next, "start": (time * 100).rounded() / 100, "duration": duration]], name: "Morph to Next")
+    }
+
+    /// Focus lines of the selected code (a box glides there, the rest dims); empty clears the focus.
+    func focusLines(_ spec: String) {
+        guard let id = selection else { return }
+        let n = spec.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
+        var a: [String: Any] = ["target": id, "preset": n.isEmpty ? "unfocus" : "focus", "start": (time * 100).rounded() / 100, "duration": 0.6]
+        if !n.isEmpty { a["params"] = ["lines": n.count == 1 ? [n[0], n[0]] : [n[0], n[n.count - 1]]] }
+        edit([["op": "animate", "animation": a]], name: n.isEmpty ? "Unfocus" : "Focus Lines")
     }
 
     func duplicate() {
@@ -583,6 +648,11 @@ struct BoardToolbar: View {
                 Button("Text") { model.addText() }
                 Button("Rectangle") { model.addShape("rect") }
                 Button("Ellipse") { model.addShape("ellipse") }
+                Divider()
+                Button("Code") { model.addCode() }
+                Button("Math (TeX)") { model.addMath() }
+                Button("Axes and Graph") { model.addGraph() }
+                Divider()
                 Menu("Sprite from go-draw") {
                     if model.drawings.isEmpty { Text("Loading…") }
                     ForEach(model.drawings) { d in
@@ -793,6 +863,8 @@ struct ElementInspector: View {
     let id: String
     let element: [String: Any]
     @StateObject private var text = LocalState("")
+    @StateObject private var next = LocalState("")
+    @StateObject private var focus = LocalState("")
 
     private var props: [String: Any] { element["props"] as? [String: Any] ?? [:] }
     private var type: String { element["type"] as? String ?? "" }
@@ -840,7 +912,47 @@ struct ElementInspector: View {
             number("opacity", "Opacity", step: 0.1)
             number("z", "Z")
             if type == "shape" { color("fill", "Fill"); color("stroke", "Stroke") }
-            if type == "path" { color("stroke", "Stroke"); number("draw", "Drawn", step: 0.1) }
+            if type == "path" { color("stroke", "Stroke"); color("fill", "Fill"); number("draw", "Drawn", step: 0.1) }
+            if type == "code" {
+                TextEditor(text: $text.value).font(.system(.body, design: .monospaced)).frame(height: 120).border(Color.secondary.opacity(0.3))
+                    .onAppear { text.value = props["code"] as? String ?? "" }
+                Button("Apply Code") { model.set(["code": text.value], name: "Code") }
+                color("lang", "Language")
+                number("size", "Size")
+                color("theme", "Theme")
+                HStack {
+                    Text("Focus").frame(width: 64, alignment: .leading)
+                    TextField("lines, e.g. 2-3 (empty clears)", text: $focus.value).textFieldStyle(.roundedBorder)
+                    Button("At Playhead") { model.focusLines(focus.value) }
+                }
+            }
+            if type == "math" {
+                TextField("TeX", text: $text.value).textFieldStyle(.roundedBorder).font(.system(.body, design: .monospaced))
+                    .onAppear { text.value = props["tex"] as? String ?? "" }
+                Button("Apply TeX") { model.set(["tex": text.value], name: "TeX") }
+                number("size", "Size")
+                color("color", "Colour")
+            }
+            if type == "graph" {
+                TextField("f(x)", text: $text.value).textFieldStyle(.roundedBorder).font(.system(.body, design: .monospaced))
+                    .onAppear { text.value = props["fn"] as? String ?? "" }
+                Button("Apply f(x)") { model.set(["fn": text.value], name: "Function") }
+                color("stroke", "Stroke")
+                number("dotT", "Dot", step: 0.05)
+            }
+            if type == "axes" { color("stroke", "Stroke"); number("draw", "Drawn", step: 0.1) }
+            if let key = BoardEditorModel.morphable[type] {
+                Divider()
+                Text("Morph to next").font(.subheadline.weight(.semibold))
+                TextEditor(text: $next.value).font(.system(.body, design: .monospaced)).frame(height: type == "code" ? 110 : 44).border(Color.secondary.opacity(0.3))
+                    .onAppear { next.value = model.lastState(id) }
+                HStack {
+                    Text(key == "code" ? "Kept tokens glide, removed fade, added grow." : key == "tex" ? "Matching symbols move into place." : key == "fn" ? "The curve bends into the new one." : "The outline reshapes.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Morph at Playhead") { model.morphToNext(next.value) }.disabled(next.value.isEmpty || next.value == model.lastState(id))
+                }
+            }
         }
     }
 }

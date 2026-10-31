@@ -11,8 +11,10 @@ extension MCPServer {
     static let motionTool = tool("motion", """
         Board motion documents (.boothmotion). action outline (canvas, elements id/type/text/box/anims, beats, shots) | \
         ops{ops:[set{id,props} add{element,after} remove{id} animate{animation:{target,preset,start,duration,params}} \
-        key{id,prop,t,value,ease} unanimate{id} shot{shot:{id,start,duration,move,ease,to|frame}} unshot{id} beat{beat} \
-        canvas{props} sprite_from_drawing{drawing,id,x,y,w,h,layer,start} sprite_create{spec:{elements|nodes},title,id,x,y,w,start}]} \
+        key{id,prop,t,value,ease} unanimate{id} morph{id,to,start,duration} shot{shot:{id,start,duration,move,ease,to|frame}} unshot{id} \
+        beat{beat} canvas{props} sprite_from_drawing{drawing,id,x,y,w,h,layer,start} sprite_create{spec:{elements|nodes},title,id,x,y,w,start}]} \
+        (types text shape path sprite group code{code,lang} math{tex} axes{w,h,xRange,yRange} graph{fn,parent:axes}; presets Write Create \
+        FadeIn Transform{to} Indicate Circumscribe focus{lines} trace pop-in draw-on … see docs/MOTION.md) \
         one undo step (undo), all or nothing; see it with look | refresh (re-export changed go-draw sprites) | render (picture, \
         background) | attach{bundle} (to this project; keeps its video) | open{bundle,title} | new{diagram|spec,lines,title} | \
         redirect | diagrams.
@@ -41,13 +43,14 @@ extension MCPServer {
             let before = try Data(contentsOf: b.appendingPathComponent("scene.json"))
             var d = try MotionDocument.load(b)
             let sendable = SendableBox((ops, d))
-            let (plain, notes, expanded) = try Blocking.run { () async throws -> ([[String: Any]], [String], MotionDocument) in
+            var (plain, notes, expanded) = try Blocking.run { () async throws -> ([[String: Any]], [String], MotionDocument) in
                 var doc = sendable.value.1
                 let r = try await MotionSprites.expand(sendable.value.0, doc: &doc)
                 return (r.ops, r.notes, doc)
             }
             d = expanded
             let log = try d.apply(plain)
+            if MotionDocument.needsV2(plain), try d.upgradePlayer() { notes.append("player updated (features 2)") }
             try d.save()
             try EditHistory.record(before: before, p, scene: true)
             return .text((notes + log).joined(separator: " · ") + " · \(d.elements.count) elements · picture stale (render when done)")

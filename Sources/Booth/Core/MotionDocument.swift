@@ -9,6 +9,7 @@ import Foundation
 ///     {"op": "animate", "animation": {"id": "…", "target": "…", "preset": "pop-in", "start": 2, "duration": 0.6}}
 ///     {"op": "key", "id": "…", "prop": "x", "t": 3.2, "value": 400, "ease": "power2.out"}
 ///     {"op": "unanimate", "id": "<animation id>"}
+///     {"op": "morph", "id": "…", "to": "<next code | TeX | f(x) | path d>", "start": 5, "duration": 1.4}
 ///     {"op": "shot", "shot": {"id": "s3", "start": 8, "duration": 1.2, "move": "push-in", "to": {…}}}
 ///     {"op": "unshot", "id": "s3"}
 ///     {"op": "beat", "beat": {"id": "b2", "start": 5, "finish": 11.8, "line": 2, "vo": "…"}}
@@ -77,7 +78,9 @@ struct MotionDocument {
             var r: [String: Any] = ["id": e["id"] ?? "", "type": e["type"] ?? ""]
             if let n = e["name"] as? String { r["name"] = n }
             if let par = e["parent"] as? String { r["parent"] = par }
-            if let t = p["text"] as? String { r["text"] = t.count > 60 ? String(t.prefix(57)) + "…" : t }
+            if let t = (p["text"] ?? p["tex"] ?? p["fn"] ?? (p["code"] as? String)?.split(separator: "\n").first.map(String.init)) as? String {
+                r["text"] = t.count > 60 ? String(t.prefix(57)) + "…" : t
+            }
             if let a = p["asset"] as? String { r["asset"] = a }
             let box = ["x", "y", "w", "h"].compactMap { (p[$0] as? Double).map { Int($0.rounded()) } }
             if box.count == 4 { r["box"] = box }
@@ -179,6 +182,18 @@ struct MotionDocument {
             if let i = anims.firstIndex(where: { $0["id"] as? String == aid }) { anims[i] = a } else { anims.append(a) }
             setAnimations(anims)
             return "key \(id).\(prop) @\(t)"
+        case "morph":
+            // A Transform to a next state: code, TeX, a graph's f(x) or a path's d.
+            guard let id = op["id"] as? String, let to = op["to"] else { throw MotionError.bad("morph needs id, to, start") }
+            guard element(id) != nil else { throw MotionError.notFound(id) }
+            var anims = animations
+            let start = (op["start"] as? NSNumber)?.doubleValue ?? 0
+            var a: [String: Any] = ["id": op["aid"] as? String ?? "m-\(id)-\(Int((start * 100).rounded()))", "target": id, "preset": "Transform",
+                                    "start": start, "duration": (op["duration"] as? NSNumber)?.doubleValue ?? 1.4, "params": ["to": to]]
+            if let e = op["ease"] as? String { a["ease"] = e }
+            if let i = anims.firstIndex(where: { $0["id"] as? String == a["id"] as? String }) { anims[i] = a } else { anims.append(a) }
+            setAnimations(anims)
+            return "morph \(id) @\(start)"
         case "unanimate":
             guard let id = op["id"] as? String else { throw MotionError.bad("unanimate needs id") }
             let before = animations.count
@@ -237,6 +252,42 @@ struct MotionDocument {
         let doc = MotionDocument(url: url, scene: scene)
         try doc.save()
         return doc
+    }
+
+    // MARK: Player features
+
+    /// What a bundle's player supports: 1 = the first format; 2 adds code, math, axes/graph, Write/Create/
+    /// Transform/Indicate/Circumscribe, focus, trace, path fill and morphs (see docs/MOTION.md). The API stays v1.
+    static func playerFeatures(_ player: URL) -> Int {
+        guard let js = try? String(contentsOf: player.appendingPathComponent("player.js"), encoding: .utf8),
+              let r = js.range(of: #"features:\s*(\d+)"#, options: .regularExpression) else { return 1 }
+        return Int(js[r].filter(\.isNumber)) ?? 1
+    }
+
+    static let v2Types: Set<String> = ["code", "math", "axes", "graph"]
+    static let v2Presets: Set<String> = ["write", "create", "transform", "morph", "indicate", "circumscribe", "focus", "unfocus", "trace", "fadein"]
+
+    /// Ops that need a features-2 player.
+    static func needsV2(_ ops: [[String: Any]]) -> Bool {
+        ops.contains { op in
+            if op["op"] as? String == "morph" { return true }
+            if let t = (op["element"] as? [String: Any])?["type"] as? String, v2Types.contains(t) { return true }
+            if let pr = (op["animation"] as? [String: Any])?["preset"] as? String,
+               v2Presets.contains(pr.lowercased().replacingOccurrences(of: "-", with: "")) { return true }
+            if let props = op["props"] as? [String: Any], props["fill"] != nil, op["op"] as? String == "set" { return true }
+            return false
+        }
+    }
+
+    /// Give the bundle Booth's player when its own is older than `features` (the API is the same; features only
+    /// add). Returns true when it changed.
+    @discardableResult
+    func upgradePlayer(to features: Int = 2) throws -> Bool {
+        let dst = url.appendingPathComponent("player")
+        guard let t = Self.playerTemplate, Self.playerFeatures(dst) < features, Self.playerFeatures(t) >= features else { return false }
+        try? FileManager.default.removeItem(at: dst)
+        try FileManager.default.copyItem(at: t, to: dst)
+        return true
     }
 
     /// Copy a bundle into a project (replacing any older copy), keeping its own player.
