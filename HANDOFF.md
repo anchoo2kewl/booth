@@ -24,5 +24,6 @@
 - **ep1 motion graphics** — `~/exp/agent-risk-motion` (git): editable bundle `ciso-ep1.boothmotion/` (scene.json, player, go-draw sprites), 540p preview in `renders/`; the final 1080p60 render was stopped mid-way (re-run its render tool).
 - **go-draw** (`~/play/go-draw`): camera frames + outline API commit.
 
-## Known bug (not fixed)
+## Known bug (fixed)
 - The app can overwrite MCP edits made while it's recording/busy: `persist()` / `ProjectStore.rebuild` save the in-memory copy without checking the file changed. Planned fix: 3-way JSON merge in `ProjectStore.save` against the last-read baseline (merge arrays by id/n), and adopt the merged result. This lost ciso-ep1's Oct-23 lines once; they were restored 2026-10-30.
+- Fixed in 5e10cc0: three-way merge in `ProjectStore.save`; verify with `BOOTH_PROJECTS_DIR=<scratch> Booth save-merge-test`. The fixed build is not installed yet (run scripts/bundle.sh).
