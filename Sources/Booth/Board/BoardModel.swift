@@ -227,8 +227,10 @@ enum BoardProject {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("booth-motion-\(UUID().uuidString).mp4")
         defer { try? FileManager.default.removeItem(at: tmp) }
         try await MotionRender.movie(bundle: src, to: tmp, progress: progress)
-        let name = title ?? (doc0.scene["meta"] as? [String: Any])?["title"] as? String ?? src.deletingPathExtension().lastPathComponent
-        var p = try await ProjectStore.create(video: tmp, title: name)
+        // The short name comes from the bundle's folder (ciso-ep1.boothmotion → ciso-ep1); the scene's title is kept
+        // as the project's title.
+        var p = try await ProjectStore.create(video: tmp, title: title ?? src.deletingPathExtension().lastPathComponent)
+        if title == nil, let t = (doc0.scene["meta"] as? [String: Any])?["title"] as? String, !t.isEmpty { p.title = t }
         let bundle = try MotionDocument.copy(src, into: p.dir.appendingPathComponent("motion"))
         try? FileManager.default.removeItem(at: renderURL(p))
         try FileManager.default.copyItem(at: tmp, to: renderURL(p))
