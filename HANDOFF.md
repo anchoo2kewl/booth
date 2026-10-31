@@ -32,6 +32,12 @@
   (backup `project.json.bak-20261031-v3attach`). The signature is a go-draw drawing ("Signature (redraw me with the
   pencil)"); the user can redraw it, then rerun `godraw-sprites-ink.mjs` and the builder.
 - Tests at this point: board-edit-test, motion-test (all pass now, incl. the live-edit check), motion-manim-test.
+- **Picture/lines fix**: a project with a timeline ignores the flat `videoPath`/`videoDuration`/`lines` in
+  project.json, so the earlier hand edits to ciso-ep1 never took (Booth kept the 74 s video and old lines; the
+  next save rewrote the flat fields). New `BoardProject.adopt`: `Booth board adopt <project> [--picture] [--lines]`
+  (also `board attach … --picture --lines`, MCP `motion adopt{picture, lines}`) makes the render the picture and the
+  beats the lines, through the model. ciso-ep1 now: picture motion/render.mp4 (88 s), lines 1–10 = the v2 text as
+  unsaved edits against ciso-ep1.md (backups `project.json.bak-20261031-preadopt` etc.). Don't hand-edit project.json.
 
 ## Done 2026-10-31: Board editor made direct, and the MCP can do all of it
 - **Canvas**: click/⇧-click select, drag move (live), resize handles (sprites keep aspect, ⇧ frees; text sides = wrap

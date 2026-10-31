@@ -79,9 +79,18 @@ enum BoardCLI {
             guard r.count >= 2 else { usage() }
             var p = try ProjectStore.find(r[0])
             try BoardProject.attach(URL(fileURLWithPath: (r[1] as NSString).expandingTildeInPath), to: &p)
+            if r.contains("--picture") || r.contains("--lines") { try BoardProject.adopt(&p, picture: r.contains("--picture"), lines: r.contains("--lines")) }
             try await BoardProject.renderIfNeeded(&p)
             try ProjectStore.save(p)
             print("attached \(BoardProject.document(p)?.bundle ?? "") to \(p.id)\(BoardProject.document(p)?.keepVideo == true ? " (keeps its video)" : "")")
+        case "adopt":
+            // board adopt <project> [--picture] [--lines]: the render becomes the picture; the beats become the lines
+            guard let id = r.first else { usage() }
+            var p = try ProjectStore.find(id)
+            try BoardProject.adopt(&p, picture: r.contains("--picture"), lines: r.contains("--lines"))
+            try await BoardProject.renderIfNeeded(&p)
+            p = try ProjectStore.save(p)
+            print("\(p.id): picture \(p.videoURL.lastPathComponent) (\(String(format: "%.1f", p.videoDuration)) s), \(p.lines.count) lines")
         case "render":
             guard let id = r.first else { usage() }
             var p = try ProjectStore.find(id)

@@ -23,7 +23,7 @@ extension MCPServer {
         (types text shape path sprite group code{code,lang} math{tex} axes{w,h,xRange,yRange} graph{fn,parent:axes}; presets Write Create \
         FadeIn Transform{to} Indicate Circumscribe focus{lines} trace pop-in draw-on … see docs/MOTION.md; keyable x y rotation scale \
         scaleX scaleY rotateY opacity draw blur dotT) | refresh (re-export changed go-draw sprites) | render (picture, background) | \
-        attach{bundle} (keeps its video) | open{bundle,title} | new{diagram|spec,lines,title} | redirect | diagrams. \
+        attach{bundle,picture?,lines?} (keeps its video unless picture) | adopt{picture=true,lines?} (render becomes the picture; beats become the lines) | open{bundle,title} | new{diagram|spec,lines,title} | redirect | diagrams. \
         Editor state (selection, playhead, camera view, auto-key, timeline zoom): app action board.
         """, ["action": S, "project": S, "ops": A, "id": S, "diagram": S, "spec": O, "lines": A, "title": S, "bundle": S], required: ["action"])
 
@@ -88,7 +88,12 @@ extension MCPServer {
         case "attach":
             guard let b = a["bundle"] as? String else { throw ToolError(message: "bundle path required") }
             let p = try ProjectStore.find(a["project"] as? String ?? "latest")
-            return .text(try runBooth(["board", "attach", p.id, (b as NSString).expandingTildeInPath], timeout: 3600).trimmingCharacters(in: .whitespacesAndNewlines))
+            let flags = (a["picture"] as? Bool == true ? ["--picture"] : []) + (a["lines"] as? Bool == true ? ["--lines"] : [])
+            return .text(try runBooth(["board", "attach", p.id, (b as NSString).expandingTildeInPath] + flags, timeout: 3600).trimmingCharacters(in: .whitespacesAndNewlines))
+        case "adopt":
+            let p = try project()
+            let flags = (a["picture"] as? Bool ?? true ? ["--picture"] : []) + (a["lines"] as? Bool == true ? ["--lines"] : [])
+            return .text(try runBooth(["board", "adopt", p.id] + flags, timeout: 3600).trimmingCharacters(in: .whitespacesAndNewlines))
         case "redirect":
             let p = try project()
             try BoardProject.redirect(p)
@@ -119,7 +124,7 @@ extension MCPServer {
             if let t = a["title"] as? String { args.append(t) }
             return .text(try runBooth(args, timeout: 1800).trimmingCharacters(in: .whitespacesAndNewlines))
         default:
-            throw ToolError(message: "action: outline | detail | ops | refresh | render | attach | open | new | redirect | diagrams")
+            throw ToolError(message: "action: outline | detail | ops | refresh | render | attach | adopt | open | new | redirect | diagrams")
         }
     }
 

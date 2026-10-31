@@ -336,6 +336,33 @@ enum BoardProject {
         try p.setDocument(modeID, doc)
     }
 
+    /// Make the motion render the project's picture (it stops keeping its own video) and, with `lines`, take the
+    /// scene's beats as the lines to read: text from each beat's `vo`, windows from its start and finish. A line that
+    /// differs from the .md stays an unsaved edit (its `original` is the .md's) until it's written back.
+    static func adopt(_ p: inout Project, picture: Bool, lines: Bool) throws {
+        guard var doc = document(p), let b = bundleURL(p) else { throw ProjectError.notFound("\(p.id) has no motion document") }
+        let m = try MotionDocument.load(b)
+        if picture {
+            doc.keepVideo = false
+            try p.setDocument(modeID, doc)
+            if FileManager.default.fileExists(atPath: renderURL(p).path), !isStale(p) {
+                p.videoDuration = m.duration
+                p.videoPath = renderURL(p).path
+            }
+        }
+        if lines {
+            let old = Dictionary(p.lines.map { ($0.n, $0) }, uniquingKeysWith: { a, _ in a })
+            let beats = m.beats.enumerated().compactMap { i, bt -> ScriptLine? in
+                guard let vo = bt["vo"] as? String, !vo.isEmpty, let s = MotionDocument.num(bt["start"]), let f = MotionDocument.num(bt["finish"]) else { return nil }
+                let n = bt["line"] as? Int ?? i + 1
+                return ScriptLine(n: n, start: s, finish: f, onScreen: "", text: vo, original: old[n]?.original ?? vo)
+            }
+            guard !beats.isEmpty else { throw ProjectError.notFound("the scene's beats have no vo text") }
+            p.lines = beats
+            p.structureEdited = true
+        }
+    }
+
     /// What Board exports: the project with the motion render as its picture (the same project when the render
     /// already is the picture).
     static func pictureProject(_ p: Project) -> Project {
