@@ -181,6 +181,8 @@ struct Inspector: View {
                 Text("Processed audio is missing or older than the latest take.").font(.caption).foregroundStyle(.orange)
             }
             HStack {
+                QuickExportButton()
+                    .disabled(!p.hasComposite || state.busy != nil)
                 ExportButton(make: { state.boothExportModel() })
                     .disabled(!p.hasComposite || state.busy != nil)
                     .help("MP4, ProRes, GIF or audio; captions burned in or saved beside it")

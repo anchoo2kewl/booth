@@ -102,6 +102,12 @@ enum ControlActions {
                 while state.busy != nil { try await Task.sleep(nanoseconds: 200_000_000) }
                 return ["processed": state.message ?? "done", "stamped": state.alreadyProcessed(preset)]
 
+            case "quick_export":
+                // the Quick Export button: picture as it is + finished soundtrack, into Movies/Booth/Exports
+                guard state.recording == nil else { throw Control.ControlError(message: "recording") }
+                guard let url = state.quickExport() else { throw Control.ControlError(message: state.message ?? "nothing to export") }
+                return ["file": url.path, "format": state.quickExporting?.settings.format.rawValue ?? ""]
+
             case "cancel_job":
                 guard let id = req["id"] as? String, let j = Jobs.shared.job(id) else { throw Control.ControlError(message: "no such job") }
                 j.cancel()

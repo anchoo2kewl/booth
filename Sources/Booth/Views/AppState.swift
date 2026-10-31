@@ -67,6 +67,8 @@ final class AppState: ObservableObject {
     @Published var studio = UserDefaults.standard.object(forKey: "studio") as? Bool ?? true { didSet { UserDefaults.standard.set(studio, forKey: "studio") } }
     @Published var studioTone = UserDefaults.standard.object(forKey: "studioTone") as? Double ?? 0.8 { didSet { UserDefaults.standard.set(studioTone, forKey: "studioTone") } }
     @Published var warmth = UserDefaults.standard.object(forKey: "warmth") as? Double ?? 0.3 { didSet { UserDefaults.standard.set(warmth, forKey: "warmth") } }
+    /// The running one-click export (Quick Export), if any.
+    @Published var quickExporting: ExportModel?
     @Published var gapSilence = UserDefaults.standard.object(forKey: "gapSilence") as? Double ?? 1.0 { didSet { UserDefaults.standard.set(gapSilence, forKey: "gapSilence") } }
     @Published var room = UserDefaults.standard.object(forKey: "room") as? Double ?? 0.25 { didSet { UserDefaults.standard.set(room, forKey: "room") } }
     /// Loudness and peak of the project's processed audio, once it's been processed this session.

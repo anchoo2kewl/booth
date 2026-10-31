@@ -140,7 +140,8 @@ enum MCPServer {
              replies with its state: selection, playhead, camera, view, auto-key) | board_debug{snapshot:path.png} \
              | render{project} (queue a Board picture render in the app) | jobs{id?} (renders and exports: status, progress, \
              seconds left) | cancel_job{id} | process{preset?} (process the open project's takes with the app's own choices: \
-             plosives, studio sound; nothing when already processed with exactly those).
+             plosives, studio sound; nothing when already processed with exactly those) | quick_export (the open project, \
+             picture as it is + finished soundtrack, to Movies/Booth/Exports; follow it with jobs).
              """, ["action": S, "project": S, "id": S, "mode": S, "t": N, "line": I, "kind": S, "source": S, "window": S, "mic": B, "camera": B,
                    "system_audio": B, "countdown": B, "new_project": B, "select": ["description": "element id, [ids] or null"], "shot": S,
                    "seek": N, "play": B, "zoom": ["description": "timeline px per second, or \"fit\""], "view": S, "auto_key": B, "library": B,

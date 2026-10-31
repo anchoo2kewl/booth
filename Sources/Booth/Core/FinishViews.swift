@@ -89,6 +89,28 @@ extension AppState {
                          captions: Captions.read(p.timeline), captionStyle: s.captionStyle)
     }
 
+    /// One click: the picture as it is (copied, not re-encoded, when Booth shows it unchanged; else H.264 at its own
+    /// size) with the finished soundtrack (processed voice, music, master), into the exports folder, then shown in
+    /// Finder. Returns the file it's writing.
+    @discardableResult
+    func quickExport() -> URL? {
+        guard let p = project, p.hasComposite else { message = "Record a take first"; return nil }
+        if let m = quickExporting, m.running { return nil }
+        let m = boothExportModel()
+        let job = try? boothExportJob()
+        m.settings.format = job?.compositor.passthroughVideo == true ? .passthrough : .h264
+        m.settings.burnCaptions = false
+        m.settings.height = nil
+        let base = (m.settings.filename(for: p) as NSString).deletingPathExtension, ext = m.settings.format.fileExtension
+        var url = MediaLibrary.exports.appendingPathComponent("\(base).\(ext)")
+        var n = 2
+        while FileManager.default.fileExists(atPath: url.path) { url = MediaLibrary.exports.appendingPathComponent("\(base)-\(n).\(ext)"); n += 1 }
+        m.onDone = { url in NSWorkspace.shared.activateFileViewerSelecting([url]) }
+        quickExporting = m
+        m.export(to: url)
+        return url
+    }
+
     func boothExportModel() -> ExportModel {
         ExportModel(state: self, formats: [.passthrough, .h264, .hevc, .prores422, .prores422HQ, .gif, .m4a, .wav, .mp3]) {
             try $0.boothExportJob()
@@ -108,6 +130,8 @@ final class ExportModel: ObservableObject, Identifiable {
     @Published var progress: Double?
     @Published var files: [URL] = []
     @Published var error: String?
+    /// Called with the file when an export finishes.
+    var onDone: ((URL) -> Void)?
     private var task: Task<Void, Never>?
 
     init(state: AppState, formats: [ExportSettings.Format], makeJob: @escaping @MainActor (AppState) throws -> ExportJob) {
@@ -153,6 +177,7 @@ final class ExportModel: ObservableObject, Identifiable {
                 files = out
                 Jobs.shared.finish(tracked, output: url)
                 state.message = "Exported \(url.lastPathComponent)"
+                onDone?(url)
             } catch {
                 Jobs.shared.finish(tracked, error: error)
                 progress = nil
@@ -263,6 +288,31 @@ struct ExportButton: View {
             if title.isEmpty { Image(systemName: "square.and.arrow.up") } else { Label(title, systemImage: "square.and.arrow.up") }
         }
             .sheet(item: $sheet.value) { m in ExportSheet(model: m) { sheet.value = nil } }
+    }
+}
+
+/// Export in one click (see AppState.quickExport), with its progress while it runs.
+struct QuickExportButton: View {
+    @EnvironmentObject var state: AppState
+    var body: some View {
+        if let m = state.quickExporting, m.running {
+            QuickExportProgress(model: m)
+        } else {
+            Button { state.quickExport() } label: { Label("Quick Export", systemImage: "bolt.fill") }
+                .buttonStyle(.borderedProminent)
+                .help("The picture as it is (no re-render) with your processed voice, the music and the master level, saved to Movies/Booth/Exports and shown in Finder")
+        }
+    }
+}
+
+private struct QuickExportProgress: View {
+    @ObservedObject var model: ExportModel
+    var body: some View {
+        HStack(spacing: 6) {
+            ProgressView(value: model.progress ?? 0).frame(width: 90)
+            Text("\(Int(((model.progress ?? 0) * 100).rounded()))%").font(.caption.monospacedDigit())
+            Button { model.cancel() } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).foregroundStyle(.secondary).help("Cancel")
+        }
     }
 }
 
