@@ -83,7 +83,13 @@ struct RootView: View {
     @EnvironmentObject var state: AppState
 
     var body: some View {
-        state.mode.makeView(state)
+        // The project list stays in every mode, so any project is one click away whatever you're doing.
+        NavigationSplitView {
+            Sidebar()
+                .navigationSplitViewColumnWidth(min: 220, ideal: 250)
+        } detail: {
+            state.mode.makeView(state)
+        }
             .toolbar {
                 ToolbarItem(placement: .principal) { ModePicker() }
             }
@@ -110,10 +116,7 @@ struct MainView: View {
     @EnvironmentObject var state: AppState
 
     var body: some View {
-        NavigationSplitView {
-            Sidebar()
-                .navigationSplitViewColumnWidth(min: 220, ideal: 250)
-        } detail: {
+        Group {
             if state.project != nil {
                 ProjectView()
             } else {
@@ -164,6 +167,7 @@ struct Sidebar: View {
                         ProjectRow(project: p)
                             .tag(p.id)
                             .contextMenu {
+                                Button("Rename…") { rename(p) }
                                 Button("Show in Finder") {
                                     NSWorkspace.shared.activateFileViewerSelecting([ProjectStore.root.appendingPathComponent(p.id)])
                                 }
@@ -205,6 +209,28 @@ struct Sidebar: View {
         }
     }
 
+    /// Short name (the folder, export file names, how MCP and scripts refer to it) and the full title.
+    private func rename(_ p: ProjectSummary) {
+        let a = NSAlert()
+        a.messageText = "Rename “\(p.id)”"
+        a.informativeText = "The short name is how the project is listed and what exports are called."
+        let name = NSTextField(string: p.id), title = NSTextField(string: p.title)
+        name.placeholderString = "Short name"
+        title.placeholderString = "Title"
+        let stack = NSStackView(views: [name, title])
+        stack.orientation = .vertical
+        stack.spacing = 6
+        stack.frame = NSRect(x: 0, y: 0, width: 320, height: 54)
+        for f in [name, title] { f.widthAnchor.constraint(equalToConstant: 320).isActive = true }
+        a.accessoryView = stack
+        a.addButton(withTitle: "Rename")
+        a.addButton(withTitle: "Cancel")
+        a.window.initialFirstResponder = name
+        if a.runModal() == .alertFirstButtonReturn {
+            state.renameProject(p.id, to: name.stringValue, title: title.stringValue)
+        }
+    }
+
     private func confirmTrash(_ p: ProjectSummary) {
         let a = NSAlert()
         a.messageText = "Move “\(p.title)” to the Trash?"
@@ -221,11 +247,14 @@ struct ProjectRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack {
-                Text(project.title).lineLimit(1)
+                Text(project.id).font(.body.weight(.medium)).lineLimit(1)
                 Spacer()
                 if project.recorded {
                     Image(systemName: "waveform").foregroundStyle(.secondary).font(.caption)
                 }
+            }
+            if project.title != project.id {
+                Text(project.title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Text("\(ScriptParser.format(project.duration)) · \(project.lineCount) line\(project.lineCount == 1 ? "" : "s")\(project.script.map { " · \($0)" } ?? "")")
                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)

@@ -154,7 +154,8 @@ final class AppState: ObservableObject {
 
     func refreshProjects() {
         let all = ProjectStore.list()
-        let fresh = all.map(ProjectSummary.init)
+        // The list is ordered by short name, naturally, so a series sits together in order.
+        let fresh = all.map(ProjectSummary.init).sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
         if fresh != projects { projects = fresh }
         let ids = Set(all.map(\.id))
         let paths = Set(all.compactMap(\.scriptPath))
@@ -225,6 +226,17 @@ final class AppState: ObservableObject {
         refreshProjects()
         switchMode("booth")
         return p
+    }
+
+    func renameProject(_ id: String, to newID: String?, title: String?) {
+        guard recording == nil else { return }
+        do {
+            let p = try ProjectStore.rename(id, to: newID, title: title)
+            if project?.id == id { show(p) }
+            refreshProjects()
+        } catch {
+            message = error.localizedDescription
+        }
     }
 
     func trashProject(_ id: String) {
@@ -353,8 +365,12 @@ final class AppState: ObservableObject {
     }
     private var lastCoalesced: (name: String, at: Date)?
 
-    func undoEdit() { step(undo: true) }
-    func redoEdit() { step(undo: false) }
+    /// A mode with its own document (Board's motion scene) handles ⌘Z / ⇧⌘Z itself while it's showing; it returns
+    /// false when it has nothing to undo, and the timeline's history is used instead.
+    var modeUndo: ((_ undo: Bool) -> Bool)?
+
+    func undoEdit() { if modeUndo?(true) != true { step(undo: true) } }
+    func redoEdit() { if modeUndo?(false) != true { step(undo: false) } }
 
     private func step(undo isUndo: Bool) {
         guard var p = project, recording == nil else { return }

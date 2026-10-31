@@ -449,6 +449,28 @@ enum ProjectStore {
     }
 
     /// Move a project folder (recordings included) to the Trash.
+    /// Give a project a new short name (its folder and id) and/or title. Everything inside the folder is stored
+    /// relative to it, so the move is safe.
+    @discardableResult
+    static func rename(_ id: String, to newID: String?, title: String?) throws -> Project {
+        guard var p = load(id) else { throw ProjectError.notFound(id) }
+        if let t = title?.trimmingCharacters(in: .whitespaces), !t.isEmpty { p.title = t }
+        if let n = newID.map(slug), n != id {
+            guard load(n) == nil, !FileManager.default.fileExists(atPath: root.appendingPathComponent(n).path) else {
+                throw ProjectError.notFound("'\(n)' is already used by another project")
+            }
+            let from = root.appendingPathComponent(id, isDirectory: true), to = root.appendingPathComponent(n, isDirectory: true)
+            try FileManager.default.moveItem(at: from, to: to)
+            // Paths that pointed into the old folder (a Board render, a Stage recording) follow it.
+            for i in p.timeline.sources.indices where p.timeline.sources[i].relative != true && p.timeline.sources[i].path.hasPrefix(from.path + "/") {
+                p.timeline.sources[i].path = to.path + p.timeline.sources[i].path.dropFirst(from.path.count)
+            }
+            p.id = n
+        }
+        try save(p)
+        return p
+    }
+
     static func trash(_ id: String) throws {
         try FileManager.default.trashItem(at: root.appendingPathComponent(id, isDirectory: true), resultingItemURL: nil)
     }
