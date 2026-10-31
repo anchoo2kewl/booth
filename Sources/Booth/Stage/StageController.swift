@@ -263,12 +263,12 @@ final class StageController: ObservableObject {
             guard var p = open ? app.project : ProjectStore.load(id) else { throw ProjectError.notFound(id) }
             p.addRecording(res.bundle, manifest: res.manifest, asPicture: p.videoPath.isEmpty)
             if open { app.project = p; app.persist() } else { try ProjectStore.save(p) }
-            message = "Recorded \(format(res.manifest.duration)) into \(p.title)"
+            message = "Recorded \(format(res.manifest.duration)) into \(p.id)"
         } else {
             let p = try ProjectStore.create(recording: res.bundle)
             app.show(p)
             app.refreshProjects()
-            message = "Recorded \(format(res.manifest.duration)) as a new project, \(p.title)"
+            message = "Recorded \(format(res.manifest.duration)) as a new project, \(p.id)"
         }
         switch res.inputSource {
         case .tap: break

@@ -161,7 +161,9 @@ final class AppState: ObservableObject {
 
     func refreshProjects() {
         let all = ProjectStore.list()
+        // By short name in natural order, so ciso-ep1 … ciso-ep8 sit together and in sequence.
         let fresh = all.map(ProjectSummary.init)
+            .sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
         if fresh != projects { projects = fresh }
         let ids = Set(all.map(\.id))
         let paths = Set(all.compactMap(\.scriptPath))
