@@ -60,10 +60,13 @@ final class MotionPlayer: NSObject {
     private(set) var duration = 0.0
     private(set) var canvas = CGSize(width: 1920, height: 1080)
     private(set) var fps = 60.0
+    /// The editor's helpers (free camera view, hit lists) are installed after every load.
+    let editor: Bool
 
     /// `offscreen`: put the view in a borderless window outside the screen, so snapshots work without the UI.
-    init(bundle: URL, offscreen: Bool, viewSize: CGSize? = nil) {
+    init(bundle: URL, offscreen: Bool, viewSize: CGSize? = nil, editor: Bool = false) {
         self.bundle = bundle
+        self.editor = editor
         handler = MotionSchemeHandler(root: bundle)
         let cfg = WKWebViewConfiguration()
         cfg.setURLSchemeHandler(handler, forURLScheme: MotionSchemeHandler.scheme)
@@ -114,6 +117,83 @@ final class MotionPlayer: NSObject {
             canvas = CGSize(width: info[0], height: info[1])
             fps = info[2]
         }
+        if editor { _ = try? await eval(Self.editorJS) }
+    }
+
+    // MARK: Editor helpers
+
+    /// Installed beside any player version (it only uses API v1 and the stage's DOM): a free view that shows the
+    /// whole world through its own camera (the scene's camera is still computed and reported), and every element
+    /// under a point. Runs after the player's own camera on each frame (onTime).
+    static let editorJS = #"""
+    (function () {
+      if (window.__boothEditor) { window.__boothEditor.install(); return true; }
+      const E = { view: null, real: null };
+      const api = () => window.boothMotion;
+      const layers = () => { const st = document.querySelector('.bm-stage'); return st ? [...st.children].filter(n => n.classList.contains('bm-layer')) : []; };
+      function apply() {
+        const a = api(); if (!a || !a.camera) return;
+        E.real = Object.assign({}, a.camera);
+        const L = layers(), cam = L[1], scr = L[2], world = document.querySelector('.bm-world');
+        if (scr) scr.style.opacity = E.view ? '0.4' : '';
+        if (!E.view || !world) return;
+        const v = E.view;
+        world.style.transform = `translate(${a.width / 2}px,${a.height / 2}px) scale(${v.zoom}) translate(${-v.cx}px,${-v.cy}px)`;
+        if (cam) cam.style.filter = 'none';
+        a.camera = { cx: v.cx, cy: v.cy, zoom: v.zoom, roll: 0, tiltX: 0, tiltY: 0 };
+      }
+      E.install = function () { const a = api(); if (a && a.onTime !== apply) a.onTime = apply; };
+      E.setView = function (v) { E.view = v || null; const a = api(); if (a) a.seek(a.time); return E.state(); };
+      E.fit = function () {
+        const a = api(), s = a.getScene(), W = a.width, H = a.height;
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        const add = (x, y, w, h) => { if (!isFinite(x) || !isFinite(y)) return; x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x + w); y1 = Math.max(y1, y + h); };
+        (s.elements || []).forEach(e => { if (e.parent || e.layer === 'screen') return; const r = a.getElementRect(e.id, 'world'); if (r && (r.w > 0 || r.h > 0)) add(r.x, r.y, r.w, r.h); });
+        const box = c => { const z = c.zoom || 1; add(c.cx - W / 2 / z, c.cy - H / 2 / z, W / z, H / z); };
+        if (E.real) box(E.real);
+        const c = s.camera || {}; if (c.initial && c.initial.cx != null) box(Object.assign({ cy: H / 2, zoom: 1 }, c.initial));
+        (c.shots || []).forEach(sh => { const t = sh.to || {}; if (t.cx != null && t.cy != null) box(t); });
+        if (!isFinite(x0)) return { cx: W / 2, cy: H / 2, zoom: 1 };
+        return { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, zoom: Math.min(W / (x1 - x0), H / (y1 - y0)) * 0.92 };
+      };
+      E.idsAt = function (x, y) {
+        const a = api(), st = document.querySelector('.bm-stage'); if (!st) return [];
+        const sr = st.getBoundingClientRect(), k = sr.width / a.width, out = [];
+        for (const n of document.elementsFromPoint(sr.left + x * k, sr.top + y * k)) {
+          const e = n.closest && n.closest('.bm-el'); const id = e && e.dataset.id;
+          if (id && !out.includes(id)) out.push(id);
+        }
+        return out;
+      };
+      E.state = () => JSON.stringify({ real: E.real, view: E.view });
+      window.__boothEditor = E; E.install();
+      return true;
+    })();
+    """#
+
+    /// Every element under a canvas point, topmost first.
+    func ids(at p: CGPoint) async -> [String] {
+        (try? await webView.callAsyncJavaScript("return window.__boothEditor ? __boothEditor.idsAt(x, y) : [window.boothMotion.elementAt(x, y)].filter(Boolean)",
+                                                arguments: ["x": p.x, "y": p.y], contentWorld: .page) as? [String]) ?? []
+    }
+
+    /// The scene's camera at the playhead and the free view's camera (nil: the view is the scene's camera).
+    func editorState() async -> (real: [String: Double]?, view: [String: Double]?) {
+        guard let s = try? await webView.callAsyncJavaScript("return window.__boothEditor ? __boothEditor.state() : '{}'", contentWorld: .page) as? String,
+              let o = try? JSONSerialization.jsonObject(with: Data(s.utf8)) as? [String: Any] else { return (nil, nil) }
+        func cam(_ v: Any?) -> [String: Double]? { (v as? [String: Any])?.compactMapValues { ($0 as? NSNumber)?.doubleValue } }
+        return (cam(o["real"]), cam(o["view"]))
+    }
+
+    /// Show the world through `view` ({cx, cy, zoom}), or the scene's camera again (nil).
+    func setView(_ view: [String: Double]?) async {
+        _ = try? await webView.callAsyncJavaScript("if (window.__boothEditor) __boothEditor.setView(v); return true", arguments: ["v": view ?? NSNull()], contentWorld: .page)
+    }
+
+    /// A view that frames the whole world: every element, the camera now and every shot's target.
+    func fitView() async -> [String: Double]? {
+        (try? await webView.callAsyncJavaScript("return window.__boothEditor ? __boothEditor.fit() : null", contentWorld: .page) as? [String: Any])?
+            .compactMapValues { ($0 as? NSNumber)?.doubleValue }
     }
 
     /// Load a new scene in place (after edits that setProps can't express).

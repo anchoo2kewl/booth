@@ -226,7 +226,7 @@ struct MotionDocument {
                 guard let id = op["id"] as? String, list.contains(where: { $0["id"] as? String == id }) else { throw MotionError.notFound(op["id"] as? String ?? "") }
                 list.removeAll { $0["id"] as? String == id }
             }
-            list.sort { ($0["start"] as? Double ?? 0) < ($1["start"] as? Double ?? 0) }
+            list.sort { (Self.num($0["start"]) ?? 0) < (Self.num($1["start"]) ?? 0) }
             cam["shots"] = list
             scene["camera"] = cam
             return "\(kind) \(op["id"] as? String ?? ((op["shot"] as? [String: Any])?["id"] as? String ?? ""))"
@@ -234,10 +234,10 @@ struct MotionDocument {
             guard let b = op["beat"] as? [String: Any], let id = b["id"] as? String else { throw MotionError.bad("beat needs {id, start, finish}") }
             var list = beats
             if let i = list.firstIndex(where: { $0["id"] as? String == id }) { list[i] = Self.merge(list[i], b) } else { list.append(b) }
-            list.sort { ($0["start"] as? Double ?? 0) < ($1["start"] as? Double ?? 0) }
+            list.sort { (Self.num($0["start"]) ?? 0) < (Self.num($1["start"]) ?? 0) }
             scene["beats"] = list
             return "beat \(id)"
-        case "canvas", "theme", "meta":
+        case "canvas", "theme", "meta", "camera":
             guard let props = op["props"] as? [String: Any] else { throw MotionError.bad("\(kind) needs props") }
             scene[kind] = Self.merge(scene[kind] as? [String: Any] ?? [:], props)
             return "\(kind) \(props.keys.sorted().joined(separator: ","))"
@@ -288,7 +288,7 @@ struct MotionDocument {
         ops.contains { op in
             if op["op"] as? String == "morph" { return true }
             if let t = (op["element"] as? [String: Any])?["type"] as? String, v2Types.contains(t) { return true }
-            if let pr = (op["animation"] as? [String: Any])?["preset"] as? String,
+            if let pr = ((op["animation"] as? [String: Any])?["preset"] ?? op["enter"]) as? String,
                v2Presets.contains(pr.lowercased().replacingOccurrences(of: "-", with: "")) { return true }
             if let props = op["props"] as? [String: Any], props["fill"] != nil, op["op"] as? String == "set" { return true }
             return false

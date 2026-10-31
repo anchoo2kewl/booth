@@ -66,6 +66,13 @@ enum ControlActions {
                 return ["player": info, "frame": "\(p.webView.frame)", "window": p.webView.window != nil, "hidden": p.webView.isHiddenOrHasHiddenAncestor,
                         "superview": String(describing: type(of: p.webView.superview as Any))]
 
+            case "board_reload":
+                BoardEditorModel.current?.reloadIfChangedOnDisk()
+                return status(state)
+
+            case "board":
+                return try await board(req, state: state)
+
             case "play", "pause":
                 let want = action == "play"
                 if let ph = playhead(state) {
@@ -128,6 +135,40 @@ enum ControlActions {
             out["error"] = error.localizedDescription
             return out
         }
+    }
+
+    /// The Board editor's UI state: {project?, select: id | [ids] | null, shot: id | null, seek, play, zoom: px/s | "fit",
+    /// view: camera | free, auto_key, library}. Opens the project in Board first when it isn't. Replies with the editor's state.
+    static func board(_ req: [String: Any], state: AppState) async throws -> [String: Any] {
+        if let id = req["project"] as? String, BoardEditorModel.current?.projectID != id || state.modeID != "board" {
+            let p = try ProjectStore.find(id)
+            guard BoardProject.isBoard(p) else { throw Control.ControlError(message: "\(p.id) has no motion document") }
+            guard isIdle(state) else { throw Control.ControlError(message: "Stop the recording first") }
+            if state.project?.id != p.id { state.refreshProjects(); state.openProject(p.id) }
+            if state.modeID != "board" { state.switchMode("board") }
+        } else if state.modeID != "board" {
+            state.switchMode("board")
+        }
+        var m = BoardEditorModel.current
+        for _ in 0..<150 {
+            m = BoardEditorModel.current
+            if let m, m.player != nil, m.doc != nil, (req["project"] as? String).map({ $0 == m.projectID }) ?? true { break }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        guard let m, m.player != nil else { throw Control.ControlError(message: "The Board editor didn't open (is a Board project open?)") }
+        if let v = req["view"] as? String { await m.setFreeView(v == "free") }
+        if let b = req["auto_key"] as? Bool { m.autoKey = b }
+        if let z = req["zoom"] { if let n = MCPArgs.num(z), n > 0 { m.pxPerSecond = n } else { m.pxPerSecond = 0; m.viewStart = 0 } }
+        if let t = MCPArgs.num(req["seek"]) { await m.seek(t) }
+        if req.keys.contains("select") {
+            if let id = req["select"] as? String { guard m.doc?.element(id) != nil else { throw Control.ControlError(message: "No element \(id)") }; await m.select(id) }
+            else if let ids = req["select"] as? [String] { await m.selectMany(ids.filter { m.doc?.element($0) != nil }) }
+            else { await m.deselectAll() }
+        }
+        if req.keys.contains("shot") { await m.selectShot(req["shot"] as? String) }
+        if let b = req["library"] as? Bool { m.showLibrary = b }
+        if let b = req["play"] as? Bool, b != m.playing { m.togglePlay() }
+        return m.status()
     }
 
     static func isIdle(_ state: AppState) -> Bool { state.recording == nil && !StageController.shared.phase.active }

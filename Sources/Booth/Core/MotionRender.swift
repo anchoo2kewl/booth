@@ -10,10 +10,10 @@ import UniformTypeIdentifiers
 @MainActor
 enum MotionRender {
     /// A player for `bundle`, offscreen, sized so its stage fills `size` pixels.
-    static func player(_ bundle: URL, size: CGSize? = nil, scene: Data? = nil) async throws -> (MotionPlayer, CGSize) {
+    static func player(_ bundle: URL, size: CGSize? = nil, scene: Data? = nil, editor: Bool = false) async throws -> (MotionPlayer, CGSize) {
         let doc = try MotionDocument.load(bundle)
         let out = size ?? CGSize(width: doc.width, height: doc.height)
-        let p = MotionPlayer(bundle: bundle, offscreen: true, viewSize: out)
+        let p = MotionPlayer(bundle: bundle, offscreen: true, viewSize: out, editor: editor)
         let scale = p.webView.window?.backingScaleFactor ?? 1
         p.setViewSize(CGSize(width: out.width / scale, height: out.height / scale))
         try await p.load(scene: scene)
@@ -94,7 +94,7 @@ enum MotionRender {
 ///   Booth motion-edit <bundle> <ops.json>            apply ops (see MotionDocument) and save
 enum MotionCLI {
     static func run(_ cmd: String, _ a: [String]) -> Bool {
-        guard ["motion-frame", "motion-render", "motion-sheet", "motion-outline", "motion-edit", "motion-test", "motion-manim-test"].contains(cmd) else { return false }
+        guard ["motion-frame", "motion-render", "motion-sheet", "motion-outline", "motion-edit", "motion-test", "motion-manim-test", "board-edit-test"].contains(cmd) else { return false }
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
         Task { @MainActor in
@@ -162,6 +162,8 @@ enum MotionCLI {
             try await MotionManimTests.run(a)
         case "motion-test":
             try await MotionTests.run(a)
+        case "board-edit-test":
+            try await BoardEditTests.run(a)
         default:
             break
         }

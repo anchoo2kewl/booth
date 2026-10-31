@@ -3,13 +3,24 @@ import AVFoundation
 import SwiftUI
 import WebKit
 
-// Board's editor: the motion document live in its player (scrub, play, click to select), with handles to move the
-// selection, an inspector for its props, animations at the playhead, the camera's shots, beats from the lines,
-// sprites from go-draw, and undo. Edits are written to scene.json (debounced) and pushed live with setProps where
-// the player can apply them; structural edits reload the scene in place.
+// Board's editor: the motion document live in its player. On the canvas: click to select (shift adds), drag to
+// move, handles to resize and rotate, double-click to edit text in place, arrows to nudge, copy/paste/duplicate,
+// and a free view that shows the whole world with the camera's frame to drag. Auto-key turns changes into keys at
+// the playhead. A timeline (BoardTimeline.swift) holds rows for lines, camera shots and elements with draggable
+// presets and keys; the inspector (BoardInspector.swift) edits the selection, keys, shots and layers; the library
+// (BoardLibrary.swift) adds things. Every change is a MotionDocument op (the MCP `motion` tool uses the same
+// ones), written to scene.json (debounced) and pushed live with setProps where the player can apply it; other
+// changes reload the scene in place. Edits on disk from elsewhere (MCP, CLI) come in live, merged with any
+// unsaved ones here.
 
 @MainActor
 final class BoardEditorModel: ObservableObject {
+    struct KeyRef: Equatable {
+        var id: String
+        var prop: String?
+        var t: Double
+    }
+
     let state: AppState
     let projectID: String
     @Published var player: MotionPlayer?
@@ -17,14 +28,39 @@ final class BoardEditorModel: ObservableObject {
     @Published var time = 0.0
     @Published var duration = 0.0
     @Published var playing = false
+    /// The primary selection; `multi` holds the others (shift-click).
     @Published var selection: String?
-    /// The selection's bounds in canvas pixels (for the handles).
+    @Published var multi: [String] = []
+    /// The selection's bounds in canvas pixels (for the handles), and the others'.
     @Published var selectionRect: CGRect?
+    @Published var extraRects: [String: CGRect] = [:]
+    @Published var hover: String?
+    @Published var hoverRect: CGRect?
+    @Published var selectedShot: String?
+    @Published var selectedKey: KeyRef?
+    @Published var selectedAnim: String?
+    /// Changes at the playhead become keys (see MotionDocument.autoKeyOps).
+    @Published var autoKey = false
+    /// The world through a view that fits everything, with the scene's camera drawn as a frame.
+    @Published var freeView = false
+    /// The scene's camera at the playhead, and the free view's camera ({cx, cy, zoom, roll, tiltX, tiltY}).
+    @Published var camera: [String: Double]?
+    @Published var view: [String: Double]?
+    /// Timeline zoom (points per second; 0 fits the scene) and its left edge in seconds.
+    @Published var pxPerSecond = 0.0
+    @Published var viewStart = 0.0
+    @Published var expanded: Set<String> = []
+    @Published var animatedOnly = true
+    @Published var editingText: String?
+    @Published var showLibrary = false
+    @Published var enterPreset = "FadeIn"
+    @Published var onScreen = false
     @Published var rendering: Double?
     @Published var error: String?
     @Published var drawings: [GoDrawClient.Summary] = []
+    let keyFocus = TimelineFocus()
     private let undoStack = UndoStack<Data>()
-    /// The editor on screen (for the app's control socket: seek, play, and a look at the player's state).
+    /// The editor on screen (for the app's control socket: seek, play, select, views, and a look at the player).
     static weak var current: BoardEditorModel?
     private var playhead: BoardPlayhead?
     private var saveTask: Task<Void, Never>?
@@ -32,10 +68,19 @@ final class BoardEditorModel: ObservableObject {
     private var watch: Timer?
     /// scene.json as last read or written here; a different file means someone else (MCP, the CLI) changed it.
     private var onDisk: Data?
+    /// Ops applied since the last save, replayed over the file if someone else changed it meanwhile (nil after an
+    /// undo, which can't be replayed).
+    private var pendingOps: [[String: Any]]? = []
+    private var lastClick: (id: String, at: Date)?
+    private var hoverBusy = false
 
     static let presets = ["Write", "Create", "FadeIn", "Indicate", "Circumscribe", "fade-in", "fade-out", "pop-in", "slide-in", "slide-out", "move-to",
                           "draw-on", "draw-off", "type-on", "words-in", "words-out", "swing", "stamp", "pulse", "bump", "shatter", "flow", "drift",
                           "spin", "wobble", "shake", "trace"]
+    static let enterPresets = ["FadeIn", "Write", "Create", "pop-in", "slide-in", "words-in", "draw-on", "none"]
+    static let exitPresets: Set<String> = ["fade-out", "slide-out", "draw-off", "words-out", "shatter", "fadeout"]
+    static let eases = ["power2.inOut", "power2.out", "power2.in", "power1.inOut", "power3.out", "power4.inOut", "sine.inOut", "sine.out",
+                        "expo.out", "expo.inOut", "back.out(1.7)", "elastic.out", "bounce.out", "circ.inOut", "none"]
     /// Types whose content can morph (Transform) into a next state.
     static let morphable: [String: String] = ["code": "code", "math": "tex", "graph": "fn", "path": "d"]
     static let moves = ["push-in", "pull-back", "track", "whip", "crash-zoom", "drift", "orbit", "tilt", "ease", "cut"]
@@ -50,13 +95,14 @@ final class BoardEditorModel: ObservableObject {
     var bundle: URL? { project.flatMap(BoardProject.bundleURL) }
     var canvas: CGSize { player?.canvas ?? CGSize(width: 1920, height: 1080) }
     var stale: Bool { project.map(BoardProject.isStale) ?? false }
+    var t2: Double { (time * 100).rounded() / 100 }
 
     func open() async {
         guard let bundle else { return }
         do {
             let d = try MotionDocument.load(bundle)
             doc = d
-            let p = MotionPlayer(bundle: bundle, offscreen: false)
+            let p = MotionPlayer(bundle: bundle, offscreen: false, editor: true)
             player = p
             try await p.load()
             duration = p.duration
@@ -76,20 +122,17 @@ final class BoardEditorModel: ObservableObject {
     }
 
     /// Pick up edits made outside the editor (the MCP `motion` tool, `undo`), as one undoable step here.
-    private func reloadIfChangedOnDisk() {
-        guard saveTask == nil, let d = doc, let data = try? Data(contentsOf: d.sceneURL), data != onDisk,
-              let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+    func reloadIfChangedOnDisk() {
+        guard let d = doc, let data = try? Data(contentsOf: d.sceneURL), data != onDisk else { return }
+        if saveTask != nil { flushSave(); return }
+        guard let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         onDisk = data
         undoStack.push(d.data, "Outside Edit")
         var nd = d
         nd.scene = o
         doc = nd
-        Task {
-            try? await player?.reload(scene: o)
-            duration = player?.duration ?? duration
-            try? await player?.seek(time)
-            await refreshSelection()
-        }
+        dropMissing()
+        Task { await reloadPlayer() }
     }
 
     func close() {
@@ -134,20 +177,111 @@ final class BoardEditorModel: ObservableObject {
 
     // MARK: Selection
 
-    /// A click in the preview, in canvas pixels.
-    func click(canvasPoint p: CGPoint) async {
-        selection = await player?.element(at: p)
+    var selectionIDs: [String] {
+        guard let s = selection else { return [] }
+        return [s] + multi.filter { $0 != s }
+    }
+
+    /// Locked itself or inside a locked group.
+    func locked(_ id: String) -> Bool {
+        var cur: String? = id
+        while let c = cur, let e = doc?.element(c) {
+            if e["locked"] as? Bool == true { return true }
+            cur = e["parent"] as? String
+        }
+        return false
+    }
+
+    /// The topmost element under a canvas point that isn't locked.
+    func hit(_ p: CGPoint) async -> String? {
+        (await player?.ids(at: p) ?? []).first { !locked($0) }
+    }
+
+    /// A click in the preview, in canvas pixels. Returns true when it was a double-click on the same element.
+    @discardableResult
+    func click(canvasPoint p: CGPoint, extend: Bool = false) async -> Bool {
+        let id = await hit(p)
+        let double = id != nil && lastClick?.id == id && Date().timeIntervalSince(lastClick?.at ?? .distantPast) < 0.45
+        lastClick = id.map { ($0, Date()) }
+        if extend, let id {
+            if selection == nil { selection = id } else if selection == id || multi.contains(id) {
+                multi.removeAll { $0 == id }
+                if selection == id { selection = multi.popLast() }
+            } else { multi.append(id) }
+        } else {
+            if selection != id { selectedKey = nil; selectedAnim = nil }
+            selection = id
+            multi = []
+        }
+        if id != nil { selectedShot = nil }
+        keyFocus.focus()
+        await refreshSelection()
+        if double, let id, ["text", "code", "math"].contains(doc?.element(id)?["type"] as? String ?? "") { editingText = id }
+        return double
+    }
+
+    func select(_ id: String?, extend: Bool = false) async {
+        if extend, let id, selection != nil {
+            if !selectionIDs.contains(id) { multi.append(id) }
+        } else {
+            if selection != id { selectedKey = nil; selectedAnim = nil }
+            selection = id
+            multi = []
+        }
+        if id != nil { selectedShot = nil }
         await refreshSelection()
     }
 
-    func select(_ id: String?) async {
-        selection = id
+    func selectMany(_ ids: [String]) async {
+        selection = ids.first
+        multi = Array(ids.dropFirst())
+        selectedKey = nil
+        selectedAnim = nil
+        if !ids.isEmpty { selectedShot = nil }
         await refreshSelection()
+    }
+
+    func deselectAll() async {
+        if editingText != nil { editingText = nil; return }
+        selection = nil
+        multi = []
+        selectedKey = nil
+        selectedAnim = nil
+        selectedShot = nil
+        await refreshSelection()
+    }
+
+    func hoverAt(_ p: CGPoint?) {
+        guard let p else { hover = nil; hoverRect = nil; return }
+        guard !hoverBusy else { return }
+        hoverBusy = true
+        Task {
+            defer { hoverBusy = false }
+            let id = await hit(p)
+            if id != hover { hover = id; hoverRect = nil }
+            if let id { hoverRect = await player?.rect(id) }
+        }
     }
 
     func refreshSelection() async {
-        guard let id = selection else { selectionRect = nil; return }
-        selectionRect = await player?.rect(id)
+        selectionRect = nil
+        if let id = selection { selectionRect = await player?.rect(id) }
+        var r: [String: CGRect] = [:]
+        for id in multi where id != selection { r[id] = await player?.rect(id) }
+        extraRects = r
+        if let h = hover { hoverRect = await player?.rect(h) }
+        if let s = await player?.editorState() { camera = s.real; view = s.view }
+    }
+
+    /// Forget selections that no longer exist (after an undo or an outside edit).
+    private func dropMissing() {
+        guard let d = doc else { return }
+        if let s = selection, d.element(s) == nil { selection = nil }
+        multi.removeAll { d.element($0) == nil }
+        if let s = selectedShot, !d.shots.contains(where: { $0["id"] as? String == s }) { selectedShot = nil }
+        if let a = selectedAnim, !d.animations.contains(where: { $0["id"] as? String == a }) { selectedAnim = nil }
+        if let k = selectedKey, d.keys(k.id, prop: k.prop).first(where: { abs($0.t - k.t) < 0.005 }) == nil { selectedKey = nil }
+        if let h = hover, d.element(h) == nil { hover = nil; hoverRect = nil }
     }
 
     var selectedElement: [String: Any]? { selection.flatMap { doc?.element($0) } }
@@ -156,53 +290,183 @@ final class BoardEditorModel: ObservableObject {
 
     // MARK: Editing
 
-    /// Apply ops to the document; push simple prop edits live, reload the scene for structural ones.
+    /// Apply ops to the document; push prop edits live, reload the scene for anything else.
     func edit(_ ops: [[String: Any]], name: String) {
-        guard var d = doc else { return }
-        let before = d.data
+        guard var d = doc, !ops.isEmpty else { return }
+        let old = d
         do {
             _ = try d.apply(ops)
         } catch {
             state.message = error.localizedDescription
             return
         }
-        undoStack.push(before, name)
+        undoStack.push(old.data, name)
         doc = d
+        pendingOps?.append(contentsOf: ops)
         scheduleSave()
         // New kinds of elements and presets need a newer player than an older bundle shipped with.
         let upgraded = MotionDocument.needsV2(ops) && ((try? d.upgradePlayer()) ?? false)
-        let live = !upgraded && ops.allSatisfy { ($0["op"] as? String) == "set" && $0["name"] == nil && $0["parent"] == nil && $0["layer"] == nil }
+        let live = upgraded ? nil : Self.liveChanges(old, d)
         Task {
             if upgraded, let p = player {
                 // reload the page so the new player script runs
                 try? await p.load(scene: try? JSONSerialization.data(withJSONObject: d.scene))
                 duration = p.duration
+                if freeView { await p.setView(view) }
                 try? await p.seek(time)
-            } else if live {
-                for op in ops { if let id = op["id"] as? String, op["props"] is [String: Any] { try? await player?.setProps(id, d.props(id)) } }
+            } else if let live {
+                for id in live { try? await player?.setProps(id, d.props(id)) }
                 try? await player?.seek(time)
             } else {
-                try? await player?.reload(scene: d.scene)
-                duration = player?.duration ?? duration
-                try? await player?.seek(time)
+                await reloadPlayer()
+                return
             }
             await refreshSelection()
         }
     }
 
-    func set(_ props: [String: Any], name: String = "Edit") {
-        guard let id = selection else { return }
-        edit([["op": "set", "id": id, "props": props]], name: name)
+    private func reloadPlayer() async {
+        guard let d = doc else { return }
+        try? await player?.reload(scene: d.scene)
+        duration = player?.duration ?? duration
+        try? await player?.seek(time)
+        await refreshSelection()
     }
 
-    /// Drag the selection by a distance in canvas pixels (converted to the element's own units through its
-    /// screen-vs-world size, so it works zoomed and inside groups).
+    private static func same(_ a: Any?, _ b: Any?) -> Bool {
+        switch (a, b) {
+        case (nil, nil): true
+        case let (a?, b?): (a as AnyObject).isEqual(b)
+        default: false
+        }
+    }
+
+    /// The elements whose props changed when nothing else did (and no prop was removed): those setProps can apply.
+    static func liveChanges(_ a: MotionDocument, _ b: MotionDocument) -> [String]? {
+        for k in Set(a.scene.keys).union(b.scene.keys) where k != "elements" { if !same(a.scene[k], b.scene[k]) { return nil } }
+        let ea = a.elements, eb = b.elements
+        guard ea.count == eb.count else { return nil }
+        var out: [String] = []
+        for (x, y) in zip(ea, eb) {
+            let strip: ([String: Any]) -> [String: Any] = { $0.filter { !["props", "locked", "name"].contains($0.key) } }
+            guard same(strip(x), strip(y)) else { return nil }
+            let px = x["props"] as? [String: Any] ?? [:], py = y["props"] as? [String: Any] ?? [:]
+            if !same(px, py) {
+                guard Set(px.keys).isSubset(of: Set(py.keys)) else { return nil }
+                out.append(x["id"] as? String ?? "")
+            }
+        }
+        return out
+    }
+
+    /// The ops that change props of `id` at the playhead: through auto-key when it's on; a prop that already has keys
+    /// gets a key at the playhead either way (a base value under keys wouldn't show).
+    func writeOps(_ id: String, _ props: [String: Any]) -> [[String: Any]] {
+        guard let d = doc else { return [] }
+        if autoKey { return [["op": "set", "id": id, "props": props, "at": t2]] }
+        var rest: [String: Any] = [:], ops: [[String: Any]] = []
+        for (k, v) in props {
+            if MotionDocument.keyable.contains(k), !d.keys(id, prop: k).isEmpty { ops.append(["op": "key", "id": id, "prop": k, "t": t2, "value": v]) }
+            else { rest[k] = v }
+        }
+        if !rest.isEmpty { ops.insert(["op": "set", "id": id, "props": rest], at: 0) }
+        return ops
+    }
+
+    /// True when a change to `prop` of `id` now would write a key rather than the base value.
+    func keys(_ id: String, _ prop: String) -> Bool {
+        guard let d = doc, MotionDocument.keyable.contains(prop) else { return false }
+        return !d.keys(id, prop: prop).isEmpty || (autoKey && d.keyedAt(id, time))
+    }
+
+    /// A prop as it is at the playhead (keyed value if keyed, else the base value).
+    func value(_ id: String, _ prop: String) -> Double? {
+        guard let d = doc else { return nil }
+        if MotionDocument.keyable.contains(prop), !d.keys(id, prop: prop).isEmpty { return d.valueAt(id, prop, time) }
+        return MotionDocument.num(d.props(id)[prop])
+    }
+
+    func set(_ props: [String: Any], name: String = "Edit") {
+        let ids = selectionIDs
+        guard !ids.isEmpty else { return }
+        edit(ids.flatMap { writeOps($0, props) }, name: name)
+    }
+
+    /// Preview props on the player only (while dragging); the edit commits on release.
+    func preview(_ id: String, _ props: [String: Any]) {
+        guard let d = doc else { return }
+        Task { try? await player?.setProps(id, d.props(id).merging(props) { _, b in b }) }
+    }
+
+    /// Canvas pixels per element unit for `id` (screen size over world size), so drags work zoomed and inside groups.
+    func unitsPerPixel(_ id: String) async -> Double {
+        guard let p = player, let screen = await p.rect(id), let world = await p.rect(id, world: true), screen.width > 0.5 else { return 1 }
+        return world.width / screen.width
+    }
+
+    /// Drag (or nudge) the selection by a distance in canvas pixels.
     func move(by d: CGSize) async {
-        guard let id = selection, let p = player, let screen = await p.rect(id), let world = await p.rect(id, world: true), screen.width > 0 else { return }
-        let k = world.width / screen.width
-        let props = selectedProps
-        let x = (props["x"] as? Double ?? 0) + d.width * k, y = (props["y"] as? Double ?? 0) + d.height * k
-        set(["x": (x * 10).rounded() / 10, "y": (y * 10).rounded() / 10], name: "Move")
+        var ops: [[String: Any]] = []
+        for id in selectionIDs where !locked(id) {
+            let k = await unitsPerPixel(id)
+            ops += moveOps(id, dx: d.width * k, dy: d.height * k)
+        }
+        edit(ops, name: "Move")
+    }
+
+    /// Nudge by element units (arrow keys).
+    func nudge(dx: Double, dy: Double) {
+        edit(selectionIDs.filter { !locked($0) }.flatMap { moveOps($0, dx: dx, dy: dy) }, name: "Nudge")
+    }
+
+    private func moveOps(_ id: String, dx: Double, dy: Double) -> [[String: Any]] {
+        let x = (value(id, "x") ?? 0) + dx, y = (value(id, "y") ?? 0) + dy
+        return writeOps(id, ["x": (x * 10).rounded() / 10, "y": (y * 10).rounded() / 10])
+    }
+
+    /// The selection's handles: a new screen rect (canvas pixels) from a handle drag. Shapes, sprites and images get a
+    /// new w/h (and x/y when a left or top edge moved); text gets a wrap width from the sides and a font size from the
+    /// corners; code and math scale their size; anything without a size scales. Keyed elements (or under auto-key)
+    /// scale through a key instead.
+    func resize(_ id: String, from r0: CGRect, to r1: CGRect, corner: Bool) async {
+        guard let d = doc, let e = d.element(id), r0.width > 0.5, r0.height > 0.5, !locked(id) else { return }
+        let type = e["type"] as? String ?? "", p = d.props(id)
+        let k = await unitsPerPixel(id)
+        let fx = r1.width / r0.width, fy = r1.height / r0.height
+        let uniform = corner ? (abs(fx - 1) > abs(fy - 1) ? fx : fy) : (abs(r1.width - r0.width) > 0.5 ? fx : fy)
+        if keys(id, "scale") || (autoKey && d.keyedAt(id, time)) {
+            let s = (value(id, "scale") ?? 1) * uniform
+            edit(writeOps(id, ["scale": (s * 1000).rounded() / 1000]), name: "Resize")
+            return
+        }
+        var props: [String: Any] = [:]
+        let w = MotionDocument.num(p["w"]), h = MotionDocument.num(p["h"])
+        let ax = MotionDocument.num(p["anchorX"]) ?? 0, ay = MotionDocument.num(p["anchorY"]) ?? 0
+        func round1(_ v: Double) -> Double { (v * 10).rounded() / 10 }
+        switch type {
+        case "shape", "sprite", "image", "axes":
+            guard let w, let h else { fallthrough }
+            props["w"] = round1(max(1, w * fx))
+            props["h"] = round1(max(1, h * fy))
+            let dl = (r1.minX - r0.minX) * k, dr = (r1.maxX - r0.maxX) * k, dt = (r1.minY - r0.minY) * k, db = (r1.maxY - r0.maxY) * k
+            if abs(dl) > 0.01 || abs(dr) > 0.01 { props["x"] = round1((value(id, "x") ?? 0) + dl * (1 - ax) + dr * ax) }
+            if abs(dt) > 0.01 || abs(db) > 0.01 { props["y"] = round1((value(id, "y") ?? 0) + dt * (1 - ay) + db * ay) }
+        case "text" where !corner && abs(r1.width - r0.width) > 0.5:
+            props["w"] = round1(max(10, (w ?? r0.width * k) * fx))
+            if abs(r1.minX - r0.minX) > 0.5 { props["x"] = round1((value(id, "x") ?? 0) + (r1.minX - r0.minX) * k) }
+        case "text", "code", "math":
+            props["size"] = MotionDocument.r2(max(4, (MotionDocument.num(p["size"]) ?? (type == "math" ? 56 : type == "code" ? 28 : 24)) * uniform))
+            if let w { props["w"] = round1(w * uniform) }
+        default:
+            props["scale"] = (((MotionDocument.num(p["scale"]) ?? 1) * uniform) * 1000).rounded() / 1000
+        }
+        edit(writeOps(id, props), name: "Resize")
+    }
+
+    func rotate(_ id: String, by degrees: Double) {
+        guard !locked(id) else { return }
+        let r = ((value(id, "rotation") ?? 0) + degrees) * 10
+        edit(writeOps(id, ["rotation": r.rounded() / 10]), name: "Rotate")
     }
 
     func step(undo isUndo: Bool) -> Bool {
@@ -212,14 +476,14 @@ final class BoardEditorModel: ObservableObject {
         var nd = d
         nd.scene = o
         doc = nd
+        pendingOps = nil
+        dropMissing()
         scheduleSave()
-        Task {
-            try? await player?.reload(scene: o)
-            try? await player?.seek(time)
-            await refreshSelection()
-        }
+        Task { await reloadPlayer() }
         return true
     }
+
+    var undoName: String? { undoStack.undoName }
 
     private func scheduleSave() {
         saveTask?.cancel()
@@ -233,66 +497,252 @@ final class BoardEditorModel: ObservableObject {
     func flushSave() {
         saveTask?.cancel()
         saveTask = nil
-        guard let d = doc, (try? JSONSerialization.jsonObject(with: onDisk ?? Data()) as? NSDictionary) != (d.scene as NSDictionary) else { return }
-        do { try d.save(); onDisk = try? Data(contentsOf: d.sceneURL) } catch { state.message = "Saving the scene: \(error.localizedDescription)" }
+        guard var d = doc else { return }
+        // Someone else saved meanwhile: replay this editor's ops over their file, so neither side's edits are lost.
+        if let disk = try? Data(contentsOf: d.sceneURL), disk != onDisk, let ops = pendingOps,
+           let o = try? JSONSerialization.jsonObject(with: disk) as? [String: Any] {
+            var merged = d
+            merged.scene = o
+            if (try? merged.apply(ops)) != nil {
+                undoStack.push(d.data, "Outside Edit")
+                d = merged
+                doc = merged
+                dropMissing()
+                Task { await reloadPlayer() }
+            }
+        }
+        if (try? JSONSerialization.jsonObject(with: onDisk ?? Data()) as? NSDictionary) != (d.scene as NSDictionary) {
+            do { try d.save(); onDisk = try? Data(contentsOf: d.sceneURL) } catch { state.message = "Saving the scene: \(error.localizedDescription)" }
+        }
+        pendingOps = []
         objectWillChange.send()
+    }
+
+    // MARK: Clipboard, duplicate, delete, group, order, lock, hide
+
+    static let pasteType = NSPasteboard.PasteboardType("com.booth.motion-elements")
+
+    func copySelection() {
+        guard let d = doc, !selectionIDs.isEmpty else { return }
+        var tree: Set<String> = []
+        for id in selectionIDs { tree.formUnion(d.subtree(id)) }
+        let els = d.elements.filter { tree.contains($0["id"] as? String ?? "") }
+        let anims = d.animations.filter { tree.contains($0["target"] as? String ?? "") }
+        guard let data = try? JSONSerialization.data(withJSONObject: ["elements": els, "animations": anims, "roots": selectionIDs]) else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setData(data, forType: Self.pasteType)
+        pb.setString(String(decoding: data, as: UTF8.self), forType: .string)
+    }
+
+    func cutSelection() {
+        copySelection()
+        deleteSelection()
+    }
+
+    /// Paste copied elements (with their animations) beside the originals, under new ids.
+    func paste() {
+        guard let d = doc, let data = NSPasteboard.general.data(forType: Self.pasteType),
+              let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let els = o["elements"] as? [[String: Any]], !els.isEmpty else { return }
+        let roots = Set(o["roots"] as? [String] ?? [])
+        var map: [String: String] = [:]
+        for e in els { if let id = e["id"] as? String { map[id] = d.freeID(id, avoiding: Set(map.values)) } }
+        var ops: [[String: Any]] = []
+        for e in els {
+            guard let id = e["id"] as? String else { continue }
+            var c = e
+            c["id"] = map[id]
+            if let par = e["parent"] as? String { c["parent"] = map[par] ?? (d.element(par) != nil ? par : nil) }
+            if roots.contains(id) || c["parent"] == nil {
+                var p = c["props"] as? [String: Any] ?? [:]
+                p["x"] = (MotionDocument.num(p["x"]) ?? 0) + 30
+                p["y"] = (MotionDocument.num(p["y"]) ?? 0) + 30
+                c["props"] = p
+            }
+            ops.append(["op": "add", "element": c])
+        }
+        var taken = Set(d.animations.compactMap { $0["id"] as? String })
+        for a in o["animations"] as? [[String: Any]] ?? [] {
+            guard let tg = a["target"] as? String, let nt = map[tg] else { continue }
+            var c = a
+            c["target"] = nt
+            var aid = (a["id"] as? String ?? "a").replacingOccurrences(of: tg, with: nt)
+            while taken.contains(aid) { aid += "-p" }
+            taken.insert(aid)
+            c["id"] = aid
+            ops.append(["op": "animate", "animation": c])
+        }
+        edit(ops, name: "Paste")
+        Task { await selectMany(els.compactMap { e in (e["id"] as? String).flatMap { roots.contains($0) ? map[$0] : nil } }) }
+    }
+
+    func duplicate() {
+        guard let d = doc, !selectionIDs.isEmpty else { return }
+        var ops: [[String: Any]] = [], made: [String] = [], taken: Set<String> = []
+        for id in selectionIDs {
+            let nid = d.freeID(id, avoiding: taken)
+            taken.formUnion(d.subtree(id).map { $0 + "-copy" })
+            taken.insert(nid)
+            made.append(nid)
+            ops.append(["op": "duplicate", "id": id, "new_id": nid])
+        }
+        edit(ops, name: "Duplicate")
+        Task { await selectMany(made) }
+    }
+
+    func deleteSelection() {
+        let ids = selectionIDs.filter { !locked($0) }
+        guard let d = doc, !ids.isEmpty else { return }
+        // Removing a group removes its children: skip ids already inside another removed one.
+        let inside = Set(ids.flatMap { d.subtree($0).subtracting([$0]) })
+        edit(ids.filter { !inside.contains($0) }.map { ["op": "remove", "id": $0] }, name: "Delete")
+        Task { await select(nil) }
+    }
+
+    /// Delete whatever is selected most specifically: a key, else a preset, else a shot, else the elements.
+    func deleteSelected() {
+        if let k = selectedKey {
+            var op: [String: Any] = ["op": "unkey", "id": k.id, "t": k.t]
+            if let p = k.prop { op["prop"] = p }
+            edit([op], name: "Delete Key")
+            selectedKey = nil
+        } else if let a = selectedAnim {
+            removeAnimation(a)
+            selectedAnim = nil
+        } else if let s = selectedShot {
+            removeShot(s)
+            selectedShot = nil
+        } else {
+            deleteSelection()
+        }
+    }
+
+    func group() {
+        guard let d = doc, selectionIDs.count >= 1 else { return }
+        let gid = d.freeID("group")
+        edit([["op": "group", "ids": selectionIDs, "id": gid]], name: "Group")
+        Task { await select(gid) }
+    }
+
+    func ungroup() {
+        guard let id = selection, let d = doc, d.element(id)?["type"] as? String == "group" else { return }
+        let kids = d.elements.filter { $0["parent"] as? String == id }.compactMap { $0["id"] as? String }
+        edit([["op": "ungroup", "id": id]], name: "Ungroup")
+        Task { await selectMany(kids) }
+    }
+
+    func order(_ to: String) {
+        guard let id = selection else { return }
+        edit([["op": "z", "id": id, "to": to]], name: "Arrange")
+    }
+
+    func order(_ id: String, above other: String) {
+        edit([["op": "z", "id": id, "above": other]], name: "Arrange")
+    }
+
+    func setLocked(_ ids: [String], _ on: Bool) { edit([["op": "lock", "ids": ids, "on": on]], name: on ? "Lock" : "Unlock") }
+    func setHidden(_ ids: [String], _ on: Bool) { edit([["op": "hide", "ids": ids, "on": on]], name: on ? "Hide" : "Show") }
+
+    /// Text, code or TeX edited in place.
+    func commitText(_ id: String, _ text: String) {
+        editingText = nil
+        guard let e = doc?.element(id) else { return }
+        let key = ["code": "code", "math": "tex"][e["type"] as? String ?? ""] ?? "text"
+        edit([["op": "set", "id": id, "props": [key: text]]], name: "Text")
+        keyFocus.focus()
+    }
+
+    func textOf(_ id: String) -> String {
+        let p = doc?.props(id) ?? [:]
+        switch doc?.element(id)?["type"] as? String {
+        case "code": return p["code"] as? String ?? ""
+        case "math": return p["tex"] as? String ?? ""
+        default: return p["text"] as? String ?? ((p["spans"] as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined() ?? "")
+        }
     }
 
     // MARK: Adding things
 
-    private func uniqueID(_ base: String) -> String {
-        var i = 1
-        while doc?.element("\(base)-\(i)") != nil { i += 1 }
-        return "\(base)-\(i)"
+    /// Where new things go: the middle of the view (the camera's centre for the world, the canvas centre on screen),
+    /// and element units per canvas pixel there.
+    var insertPoint: (x: Double, y: Double, k: Double, layer: String?) {
+        if onScreen { return (canvas.width / 2, canvas.height / 2, 1, "screen") }
+        let c = camera ?? [:]
+        let z = max(0.05, c["zoom"] ?? 1)
+        return (c["cx"] ?? canvas.width / 2, c["cy"] ?? canvas.height / 2, 1 / z, nil)
+    }
+
+    /// Add an element centred on the view, with the enter preset at the playhead, and select it.
+    func insert(_ type: String, base: String, props p0: [String: Any], size: CGSize, enter: String? = nil, name: String) {
+        guard let d = doc else { return }
+        let id = d.freeID(base)
+        let ip = insertPoint
+        var props = p0
+        let w = size.width * ip.k, h = size.height * ip.k
+        props["x"] = ((ip.x - w / 2) * 10).rounded() / 10
+        props["y"] = ((ip.y - h / 2) * 10).rounded() / 10
+        if props["z"] == nil { props["z"] = 40 }
+        for key in ["w", "h", "size", "strokeWidth"] { if let v = MotionDocument.num(props[key]) { props[key] = (v * ip.k * 10).rounded() / 10 } }
+        var e: [String: Any] = ["id": id, "type": type, "props": props]
+        if let l = ip.layer { e["layer"] = l }
+        var op: [String: Any] = ["op": "add", "element": e]
+        let pre = enter ?? enterPreset
+        if pre != "none" { op["enter"] = pre; op["at"] = t2; op["duration"] = ["Write", "Create", "draw-on", "words-in"].contains(pre) ? 1.2 : 0.6 }
+        edit([op], name: name)
+        Task { await select(id) }
     }
 
     func addText() {
-        let id = uniqueID("text")
-        edit([["op": "add", "element": ["id": id, "type": "text", "layer": "screen",
-                                         "props": ["x": canvas.width * 0.1, "y": canvas.height * 0.1, "w": canvas.width * 0.8, "text": "New headline",
-                                                   "font": "sans", "size": 64, "weight": 700, "color": "ink", "align": "center", "z": 50]]],
-              ["op": "animate", "animation": ["target": id, "preset": "words-in", "start": (time * 100).rounded() / 100, "duration": 0.8]]], name: "Add Text")
-        Task { await select(id) }
+        insert("text", base: "text", props: ["w": 900, "text": "New headline", "font": "sans", "size": 64, "weight": 700, "color": "ink", "align": "center"],
+               size: CGSize(width: 900, height: 80), name: "Add Text")
     }
 
     func addShape(_ shape: String) {
-        let id = uniqueID(shape)
-        edit([["op": "add", "element": ["id": id, "type": "shape", "layer": "screen",
-                                         "props": ["x": canvas.width / 2 - 120, "y": canvas.height / 2 - 70, "w": 240, "h": 140, "shape": shape,
-                                                   "fill": "rgba(46,125,91,0.12)", "stroke": "#2E7D5B", "strokeWidth": 3, "radius": 18, "z": 40]]]],
-             name: "Add Shape")
-        Task { await select(id) }
+        insert("shape", base: shape, props: ["w": 240, "h": 140, "shape": shape, "fill": "rgba(46,125,91,0.12)", "stroke": "#2E7D5B", "strokeWidth": 3, "radius": 18],
+               size: CGSize(width: 240, height: 140), name: "Add Shape")
     }
 
-    /// Code, typed on line by line (Write), highlighted by a small vendored tokenizer.
+    func addLine(arrow: Bool) {
+        let k = insertPoint.k
+        insert("path", base: arrow ? "arrow" : "line", props: ["d": "M 0 0 L \(Int(320 * k)) 0", "stroke": "ink", "strokeWidth": 4, "arrow": arrow],
+               size: CGSize(width: 320, height: 0), enter: enterPreset == "FadeIn" ? "draw-on" : nil, name: arrow ? "Add Arrow" : "Add Line")
+    }
+
+    /// Code, highlighted by a small vendored tokenizer.
     func addCode() {
-        let id = uniqueID("code")
-        edit([["op": "add", "element": ["id": id, "type": "code", "layer": "screen",
-                                         "props": ["x": canvas.width * 0.08, "y": canvas.height * 0.2, "lang": "python", "size": 30, "lineNumbers": true, "z": 40,
-                                                   "code": "def greet(name):\n    return f\"Hello, {name}\""]]],
-              ["op": "animate", "animation": ["target": id, "preset": "Write", "start": (time * 100).rounded() / 100, "duration": 1.6]]], name: "Add Code")
-        Task { await select(id) }
+        insert("code", base: "code", props: ["lang": "python", "size": 30, "lineNumbers": true, "code": "def greet(name):\n    return f\"Hello, {name}\""],
+               size: CGSize(width: 620, height: 160), name: "Add Code")
     }
 
-    /// TeX through KaTeX, written on.
+    /// TeX through KaTeX.
     func addMath() {
-        let id = uniqueID("math")
-        edit([["op": "add", "element": ["id": id, "type": "math", "layer": "screen",
-                                         "props": ["x": canvas.width * 0.55, "y": canvas.height * 0.2, "tex": "a^2 + b^2 = c^2", "size": 72, "color": "ink", "z": 40]]],
-              ["op": "animate", "animation": ["target": id, "preset": "Write", "start": (time * 100).rounded() / 100, "duration": 1.4]]], name: "Add Math")
-        Task { await select(id) }
+        insert("math", base: "math", props: ["tex": "a^2 + b^2 = c^2", "size": 72, "color": "ink"], size: CGSize(width: 420, height: 90), name: "Add Math")
     }
 
     /// Axes with a graph inside, both drawn on, and a dot that traces the curve.
     func addGraph() {
-        let ax = uniqueID("axes"), g = uniqueID("graph"), t0 = (time * 100).rounded() / 100
-        edit([["op": "add", "element": ["id": ax, "type": "axes", "layer": "screen",
-                                         "props": ["x": canvas.width * 0.5, "y": canvas.height * 0.45, "w": 720, "h": 400, "xRange": [-4, 4, 1], "yRange": [-2, 2, 1], "stroke": "ink", "z": 30]]],
+        guard let d = doc else { return }
+        let ax = d.freeID("axes"), g = d.freeID("graph"), t0 = t2, ip = insertPoint
+        var e: [String: Any] = ["id": ax, "type": "axes", "props": ["x": ((ip.x - 360 * ip.k) * 10).rounded() / 10, "y": ((ip.y - 200 * ip.k) * 10).rounded() / 10,
+                                                                     "w": 720 * ip.k, "h": 400 * ip.k, "xRange": [-4, 4, 1], "yRange": [-2, 2, 1], "stroke": "ink", "z": 30]]
+        if let l = ip.layer { e["layer"] = l }
+        edit([["op": "add", "element": e],
               ["op": "add", "element": ["id": g, "type": "graph", "parent": ax, "props": ["fn": "sin(x)", "stroke": "accent", "strokeWidth": 5, "dot": ["r": 10]]]],
               ["op": "animate", "animation": ["target": ax, "preset": "Create", "start": t0, "duration": 1.0]],
               ["op": "animate", "animation": ["target": g, "preset": "Create", "start": t0 + 1, "duration": 1.4]],
               ["op": "animate", "animation": ["target": g, "preset": "trace", "start": t0 + 2.6, "duration": 2.4]]], name: "Add Graph")
         Task { await select(g) }
+    }
+
+    /// A sprite from an asset already in the scene.
+    func addSprite(asset: String) {
+        guard let a = (doc?.scene["assets"] as? [String: Any])?[asset] as? [String: Any] else { return }
+        let pad = MotionDocument.num(a["pad"]) ?? 0
+        let aw = max(1, (MotionDocument.num(a["width"]) ?? 400) - 2 * pad), ah = max(1, (MotionDocument.num(a["height"]) ?? 300) - 2 * pad)
+        let k = min(1, canvas.width * 0.3 / aw, canvas.height * 0.3 / ah)
+        insert("sprite", base: "sprite", props: ["asset": asset, "w": (aw * k).rounded(), "h": (ah * k).rounded(), "z": 30],
+               size: CGSize(width: (aw * k).rounded(), height: (ah * k).rounded()), name: "Add Sprite")
     }
 
     /// The selection's content as it is at the end (after its last Transform).
@@ -307,37 +757,19 @@ final class BoardEditorModel: ObservableObject {
     /// graph: the curve bends; path: the outline reshapes).
     func morphToNext(_ next: String, duration: Double = 1.4) {
         guard let id = selection, !next.isEmpty else { return }
-        edit([["op": "morph", "id": id, "to": next, "start": (time * 100).rounded() / 100, "duration": duration]], name: "Morph to Next")
+        edit([["op": "morph", "id": id, "to": next, "start": t2, "duration": duration]], name: "Morph to Next")
     }
 
     /// Focus lines of the selected code (a box glides there, the rest dims); empty clears the focus.
     func focusLines(_ spec: String) {
         guard let id = selection else { return }
         let n = spec.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
-        var a: [String: Any] = ["target": id, "preset": n.isEmpty ? "unfocus" : "focus", "start": (time * 100).rounded() / 100, "duration": 0.6]
+        var a: [String: Any] = ["target": id, "preset": n.isEmpty ? "unfocus" : "focus", "start": t2, "duration": 0.6]
         if !n.isEmpty { a["params"] = ["lines": n.count == 1 ? [n[0], n[0]] : [n[0], n[n.count - 1]]] }
         edit([["op": "animate", "animation": a]], name: n.isEmpty ? "Unfocus" : "Focus Lines")
     }
 
-    func duplicate() {
-        guard let id = selection, var e = selectedElement else { return }
-        let nid = uniqueID(id)
-        e["id"] = nid
-        var p = e["props"] as? [String: Any] ?? [:]
-        p["x"] = (p["x"] as? Double ?? 0) + 30
-        p["y"] = (p["y"] as? Double ?? 0) + 30
-        e["props"] = p
-        edit([["op": "add", "element": e, "after": id]], name: "Duplicate")
-        Task { await select(nid) }
-    }
-
-    func deleteSelection() {
-        guard let id = selection else { return }
-        edit([["op": "remove", "id": id]], name: "Delete")
-        Task { await select(nil) }
-    }
-
-    /// A go-draw drawing as an SVG sprite (kept in the bundle's assets, linked back to go-draw).
+    /// A go-draw drawing as an SVG sprite (kept in the bundle's assets, linked back to go-draw), centred on the view.
     func addSprite(from drawing: GoDrawClient.Summary) async {
         await addSprites([drawing.id])
     }
@@ -346,16 +778,23 @@ final class BoardEditorModel: ObservableObject {
         guard var d = doc, !ids.isEmpty else { return }
         do {
             var ops: [[String: Any]] = []
+            let ip = insertPoint
             for gid in ids {
                 let imp = try await MotionSprites.importDrawing(gid, into: &d)
-                var e = MotionSprites.element(imp, ["id": uniqueID("sprite")], doc: d)
-                if ops.contains(where: { (($0["element"] as? [String: Any])?["id"] as? String) == e["id"] as? String }) { e["id"] = "\(e["id"]!)-\(ops.count)" }
-                ops.append(["op": "add", "element": e])
-                ops.append(["op": "animate", "animation": ["target": e["id"]!, "preset": "pop-in", "start": (time * 100).rounded() / 100, "duration": 0.7]])
+                let kk = min(1, canvas.width * 0.3 / imp.contentWidth, canvas.height * 0.3 / imp.contentHeight) * ip.k
+                let w = imp.contentWidth * kk, h = imp.contentHeight * kk
+                let o: [String: Any] = ["id": d.freeID("sprite", avoiding: Set(ops.compactMap { ($0["element"] as? [String: Any])?["id"] as? String })),
+                                        "x": ip.x - w / 2, "y": ip.y - h / 2, "w": w]
+                var e = MotionSprites.element(imp, o, doc: d)
+                e["layer"] = ip.layer
+                var op: [String: Any] = ["op": "add", "element": e]
+                if enterPreset != "none" { op["enter"] = enterPreset; op["at"] = t2; op["duration"] = 0.7 }
+                ops.append(op)
             }
+            // The import wrote the assets into `d`; keep them as the state before the add, so undo keeps the files' entries.
             doc = d
             edit(ops, name: ids.count == 1 ? "Add Sprite" : "Add Sprites")
-            if let last = ops.last(where: { $0["op"] as? String == "add" }), let id = (last["element"] as? [String: Any])?["id"] as? String { await select(id) }
+            if let last = ops.last, let id = (last["element"] as? [String: Any])?["id"] as? String { await select(id) }
         } catch {
             state.message = "go-draw: \(error.localizedDescription)"
         }
@@ -391,9 +830,9 @@ final class BoardEditorModel: ObservableObject {
         if !r.refreshed.isEmpty {
             undoStack.push(before, "Refresh Sprites")
             doc = d
+            pendingOps = nil
             scheduleSave()
-            try? await player?.reload(scene: d.scene)
-            try? await player?.seek(time)
+            await reloadPlayer()
         }
         if !ready.isEmpty {
             await addSprites(ready)
@@ -411,42 +850,143 @@ final class BoardEditorModel: ObservableObject {
         drawings = (try? await GoDrawClient.shared.list()) ?? []
     }
 
-    // MARK: Animation and camera
+    // MARK: Animation and keys
 
     func addPreset(_ preset: String) {
         guard let id = selection else { return }
-        edit([["op": "animate", "animation": ["id": "a-\(id)-\(preset)-\(Int(time * 100))", "target": id, "preset": preset,
-                                              "start": (time * 100).rounded() / 100, "duration": 0.8]]], name: "Add \(preset)")
+        let aid = "a-\(id)-\(preset)-\(Int(time * 100))"
+        edit([["op": "animate", "animation": ["id": aid, "target": id, "preset": preset, "start": t2, "duration": 0.8]]], name: "Add \(preset)")
+        selectedAnim = aid
     }
 
-    /// Key the selection's current value of `prop` at the playhead.
-    func keyframe(_ prop: String) {
-        guard let id = selection, let v = selectedProps[prop] else { return }
-        edit([["op": "key", "id": id, "prop": prop, "t": (time * 100).rounded() / 100, "value": v, "ease": "power2.inOut"]], name: "Keyframe \(prop)")
+    /// Key the selection's value of `prop` at the playhead, or remove the key that's there.
+    func toggleKey(_ prop: String) {
+        guard let d = doc else { return }
+        var ops: [[String: Any]] = []
+        for id in selectionIDs {
+            if d.keys(id, prop: prop).contains(where: { abs($0.t - time) < 0.005 }) {
+                ops.append(["op": "unkey", "id": id, "prop": prop, "t": t2])
+            } else {
+                ops.append(["op": "key", "id": id, "prop": prop, "t": t2, "value": value(id, prop) ?? d.baseValue(id, prop), "ease": "power2.inOut"])
+            }
+        }
+        edit(ops, name: "Keyframe \(prop)")
+    }
+
+    func keyed(_ id: String, _ prop: String, at t: Double) -> Bool {
+        doc?.keys(id, prop: prop).contains { abs($0.t - t) < 0.005 } ?? false
+    }
+
+    /// Key every keyable prop the selection has (or x and y) at the playhead.
+    func keyAll() {
+        guard let d = doc else { return }
+        var ops: [[String: Any]] = []
+        for id in selectionIDs {
+            let p = d.props(id)
+            let props = Set(["x", "y"]).union(MotionDocument.keyable.filter { p[$0] != nil || !d.keys(id, prop: $0).isEmpty })
+            for k in props.sorted() { ops.append(["op": "key", "id": id, "prop": k, "t": t2, "value": value(id, k) ?? d.baseValue(id, k)]) }
+        }
+        edit(ops, name: "Keyframe")
+    }
+
+    func moveKey(_ k: KeyRef, to t: Double) {
+        var op: [String: Any] = ["op": "edit_key", "id": k.id, "t": k.t, "to": MotionDocument.r2(max(0, min(duration, t)))]
+        if let p = k.prop { op["prop"] = p }
+        edit([op], name: "Move Key")
+        selectedKey = KeyRef(id: k.id, prop: k.prop, t: MotionDocument.r2(max(0, min(duration, t))))
+    }
+
+    func setKeyEase(_ k: KeyRef, _ ease: String) {
+        var op: [String: Any] = ["op": "edit_key", "id": k.id, "t": k.t, "ease": ease]
+        if let p = k.prop { op["prop"] = p }
+        edit([op], name: "Key Easing")
+    }
+
+    func setKeyValue(_ k: KeyRef, _ v: Double) {
+        guard let p = k.prop else { return }
+        edit([["op": "edit_key", "id": k.id, "prop": p, "t": k.t, "value": v]], name: "Key Value")
     }
 
     func removeAnimation(_ aid: String) { edit([["op": "unanimate", "id": aid]], name: "Remove Animation") }
 
-    func updateAnimation(_ aid: String, start: Double? = nil, duration: Double? = nil) {
-        guard var a = doc?.animations.first(where: { $0["id"] as? String == aid }) else { return }
-        if let start { a["start"] = start }
-        if let duration { a["duration"] = duration }
-        edit([["op": "animate", "animation": a]], name: "Animation Timing")
+    func updateAnimation(_ aid: String, start: Double? = nil, duration: Double? = nil, ease: String? = nil) {
+        var op: [String: Any] = ["op": "edit_anim", "id": aid]
+        if let start { op["start"] = MotionDocument.r2(max(0, start)) }
+        if let duration { op["duration"] = MotionDocument.r2(max(0.05, duration)) }
+        if let ease { op["ease"] = ease.isEmpty ? NSNull() : ease }
+        edit([op], name: ease != nil ? "Easing" : "Animation Timing")
+    }
+
+    // MARK: Camera
+
+    /// The shot being edited: the selected one, else the one the playhead is in (or last started).
+    var editShotID: String? {
+        selectedShot ?? doc?.shots.last { (MotionDocument.num($0["start"]) ?? 0) <= time + 1e-3 }?["id"] as? String
+    }
+
+    func shot(_ id: String) -> [String: Any]? { doc?.shots.first { $0["id"] as? String == id } }
+
+    func selectShot(_ id: String?) async {
+        selectedShot = id
+        if id != nil { selection = nil; multi = []; selectedKey = nil; selectedAnim = nil }
+        // Show the shot's framing: the camera is there once its move is done.
+        if let id, let s = shot(id) { await seek((MotionDocument.num(s["start"]) ?? 0) + (MotionDocument.num(s["duration"]) ?? 0)) }
+        else { await refreshSelection() }
     }
 
     /// A camera shot at the playhead that frames the selection (or everything).
     func addShot(move: String) {
-        let ids = selection.map { [$0] } ?? (doc?.elements.filter { $0["parent"] == nil && $0["layer"] as? String != "screen" }.compactMap { $0["id"] as? String } ?? [])
+        let ids = selectionIDs.isEmpty
+            ? (doc?.elements.filter { $0["parent"] == nil && $0["layer"] as? String != "screen" }.compactMap { $0["id"] as? String } ?? [])
+            : selectionIDs
         let n = (doc?.shots.count ?? 0) + 1
-        edit([["op": "shot", "shot": ["id": "shot-\(n)-\(Int(time * 10))", "start": (time * 100).rounded() / 100, "duration": 1.2, "move": move,
+        let id = "shot-\(n)-\(Int(time * 10))"
+        edit([["op": "shot", "shot": ["id": id, "start": t2, "duration": 1.2, "move": move,
                                        "ease": move == "whip" ? "expo.inOut" : "power2.inOut", "frame": ["ids": ids, "padding": 80]]]], name: "Add Shot")
+        selectedShot = id
     }
 
-    func updateShot(_ id: String, _ props: [String: Any]) {
-        edit([["op": "shot", "shot": props.merging(["id": id]) { a, _ in a }]], name: "Shot")
+    func updateShot(_ id: String, _ props: [String: Any], name: String = "Shot") {
+        edit([["op": "shot", "shot": props.merging(["id": id]) { a, _ in a }]], name: name)
     }
 
     func removeShot(_ id: String) { edit([["op": "unshot", "id": id]], name: "Remove Shot") }
+
+    /// The shot's target becomes the camera as it is at the playhead.
+    func setShotToCurrentView() {
+        guard let id = editShotID, let c = camera else { state.message = "Add a shot first."; return }
+        var to: [String: Any] = [:]
+        for k in ["cx", "cy", "zoom", "roll", "tiltX", "tiltY"] { if let v = c[k] { to[k] = (v * 1000).rounded() / 1000 } }
+        updateShot(id, ["to": to], name: "Shot to Current View")
+    }
+
+    /// The shot frames the selection (the player fits it at render time, so it follows the elements).
+    func frameSelection() {
+        guard !selectionIDs.isEmpty else { state.message = "Select what the shot should frame."; return }
+        guard let id = editShotID else { addShot(move: "ease"); return }
+        updateShot(id, ["frame": ["ids": selectionIDs, "padding": 80]], name: "Frame Selection")
+    }
+
+    /// The camera frame dragged in the free view: the edited shot's target (or the camera's start, with no shots).
+    func setCameraFrame(cx: Double, cy: Double, zoom: Double) {
+        let to: [String: Any] = ["cx": (cx * 10).rounded() / 10, "cy": (cy * 10).rounded() / 10, "zoom": (zoom * 1000).rounded() / 1000]
+        if let id = editShotID { updateShot(id, ["to": to], name: "Shot Framing") }
+        else { edit([["op": "camera", "props": ["initial": to]]], name: "Camera") }
+    }
+
+    func setFreeView(_ on: Bool) async {
+        guard let p = player else { return }
+        freeView = on
+        if on {
+            await p.setView(nil)
+            await p.setView(await p.fitView())
+        } else {
+            await p.setView(nil)
+        }
+        await refreshSelection()
+    }
+
+    // MARK: Beats
 
     /// Beats from the project's lines (the voice-over windows), so the timeline and the script agree.
     func syncBeats() {
@@ -455,6 +995,42 @@ final class BoardEditorModel: ObservableObject {
             ["op": "beat", "beat": ["id": "b\(l.n)", "start": l.start, "finish": l.finish, "line": l.n, "label": String(l.text.prefix(40)), "vo": l.text]]
         }
         edit(ops, name: "Beats from Lines")
+    }
+
+    func updateBeat(_ id: String, start: Double, finish: Double) {
+        edit([["op": "beat", "beat": ["id": id, "start": MotionDocument.r2(max(0, start)), "finish": MotionDocument.r2(max(start + 0.1, finish))]]], name: "Beat Timing")
+    }
+
+    // MARK: Timeline view
+
+    func zoomTimeline(_ factor: Double, around t: Double? = nil, width: Double) {
+        let fit = width / max(duration, 0.1)
+        let cur = pxPerSecond > 0 ? pxPerSecond : fit
+        let next = min(800, max(fit, cur * factor))
+        let anchor = t ?? time
+        let frac = (anchor - viewStart) * cur / max(width, 1)
+        pxPerSecond = abs(next - fit) < 0.5 ? 0 : next
+        let px = pxPerSecond > 0 ? pxPerSecond : fit
+        viewStart = clampStart(anchor - frac * width / px, width: width)
+    }
+
+    func clampStart(_ s: Double, width: Double) -> Double {
+        let px = pxPerSecond > 0 ? pxPerSecond : width / max(duration, 0.1)
+        return max(0, min(s, duration - width / px))
+    }
+
+    /// A compact summary of the editor (for the control socket).
+    func status() -> [String: Any] {
+        var o: [String: Any] = ["project": projectID, "time": ControlActions.r2(time), "duration": ControlActions.r2(duration), "playing": playing,
+                                "view": freeView ? "free" : "camera", "auto_key": autoKey,
+                                "timeline_zoom": pxPerSecond > 0 ? ControlActions.r2(pxPerSecond) as Any : "fit"]
+        if !selectionIDs.isEmpty { o["selection"] = selectionIDs }
+        if let s = selectedShot { o["shot"] = s }
+        if let a = selectedAnim { o["anim"] = a }
+        if let k = selectedKey { o["key"] = "\(k.id)\(k.prop.map { ".\($0)" } ?? "")@\(k.t)" }
+        if let c = camera { o["camera"] = c.mapValues { ControlActions.r2($0) } }
+        if saveTask != nil { o["unsaved"] = true }
+        return o
     }
 
     // MARK: Picture
@@ -648,394 +1224,20 @@ struct BoardEditorHost: View {
             VStack(spacing: 0) {
                 BoardToolbar(model: model)
                 Divider()
-                BoardCanvas(model: model).frame(minWidth: 520, minHeight: 300)
-                Divider()
-                BoardTransport(model: model)
-                Divider()
-                BoardTimelineStrip(model: model).frame(height: 150)
+                VSplitView {
+                    BoardCanvas(model: model).frame(minWidth: 520, minHeight: 260)
+                    VStack(spacing: 0) {
+                        BoardTransport(model: model)
+                        Divider()
+                        BoardTimeline(model: model)
+                    }
+                    .frame(minHeight: 170, idealHeight: 280)
+                }
             }
-            BoardInspector(model: model).frame(minWidth: 280, idealWidth: 320, maxWidth: 420)
+            BoardInspector(model: model).frame(minWidth: 300, idealWidth: 340, maxWidth: 460)
         }
+        .sheet(isPresented: $model.showLibrary) { BoardLibrary(model: model) }
         .onDisappear { model.close() }
-    }
-}
-
-struct BoardToolbar: View {
-    @ObservedObject var model: BoardEditorModel
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Menu("Add") {
-                Button("Text") { model.addText() }
-                Button("Rectangle") { model.addShape("rect") }
-                Button("Ellipse") { model.addShape("ellipse") }
-                Divider()
-                Button("Code") { model.addCode() }
-                Button("Math (TeX)") { model.addMath() }
-                Button("Axes and Graph") { model.addGraph() }
-                Divider()
-                Menu("Sprite from go-draw") {
-                    if model.drawings.isEmpty { Text("Loading…") }
-                    ForEach(model.drawings) { d in
-                        Button(d.title.isEmpty ? d.id : "\(d.title) (\(d.id))") { Task { await model.addSprite(from: d) } }
-                    }
-                }
-                Divider()
-                Button("New Sprite in go-draw…") { Task { await model.newSpriteInGoDraw() } }
-            }
-            .fixedSize()
-            Button("Import/Refresh from go-draw") { Task { await model.importAndRefresh() } }
-                .help(model.pendingSprites.isEmpty ? "Re-export sprites whose go-draw drawing changed" : "Bring in \(model.pendingSprites.count) new drawing(s) and re-export changed sprites")
-            .onAppear { Task { await model.loadDrawings() } }
-            Button { model.duplicate() } label: { Image(systemName: "plus.square.on.square") }.help("Duplicate").disabled(model.selection == nil)
-            Button { model.deleteSelection() } label: { Image(systemName: "trash") }.help("Delete").disabled(model.selection == nil)
-            Divider().frame(height: 18)
-            if let url = model.project.flatMap(BoardProject.document)?.source?.editURL {
-                Button("Open in go-draw") { NSWorkspace.shared.open(url) }
-            }
-            Spacer()
-            if let r = model.rendering {
-                ProgressView(value: r).frame(width: 120)
-                Text("Rendering").font(.caption).foregroundStyle(.secondary)
-            } else if model.stale {
-                Button("Render Picture") { Task { _ = await model.renderPicture() } }
-                    .help("Booth, Cutting Room and export use the rendered picture; it's out of date after edits")
-            }
-            Button("Voice it in Booth") { model.voiceInBooth() }
-            ExportButton(make: { model.exportModel() })
-        }
-        .padding(.horizontal, 12).padding(.vertical, 8)
-    }
-}
-
-/// The player, scaled to fit, with click-to-select and drag-to-move on top.
-struct BoardCanvas: View {
-    @ObservedObject var model: BoardEditorModel
-    @StateObject private var drag = LocalState(CGSize.zero)
-
-    private func layout(_ size: CGSize) -> (scale: Double, origin: CGPoint) {
-        let c = model.canvas
-        let s = min(size.width / c.width, size.height / c.height)
-        return (s, CGPoint(x: (size.width - c.width * s) / 2, y: (size.height - c.height * s) / 2))
-    }
-
-    var body: some View {
-        GeometryReader { g in
-            let (s, o) = layout(g.size)
-            ZStack(alignment: .topLeading) {
-                Color.black
-                if let p = model.player {
-                    PlayerView(webView: p.webView)
-                } else if let e = model.error {
-                    Text(e).foregroundStyle(.red).padding()
-                } else {
-                    ProgressView()
-                }
-                if let r = model.selectionRect {
-                    Rectangle()
-                        .strokeBorder(Color.accentColor, lineWidth: 2)
-                        .background(Color.accentColor.opacity(0.06))
-                        .frame(width: max(8, r.width * s), height: max(8, r.height * s))
-                        .offset(x: o.x + r.minX * s + drag.value.width, y: o.y + r.minY * s + drag.value.height)
-                        .allowsHitTesting(false)
-                }
-            }
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { v in
-                        if model.selection != nil, model.selectionRect.map({ rect in
-                            CGRect(x: o.x + rect.minX * s, y: o.y + rect.minY * s, width: rect.width * s, height: rect.height * s).contains(v.startLocation)
-                        }) == true {
-                            drag.value = v.translation
-                        }
-                    }
-                    .onEnded { v in
-                        let moved = drag.value
-                        drag.value = .zero
-                        if hypot(moved.width, moved.height) > 2 {
-                            Task { await model.move(by: CGSize(width: moved.width / s, height: moved.height / s)) }
-                        } else if hypot(v.translation.width, v.translation.height) < 3 {
-                            let p = CGPoint(x: (v.location.x - o.x) / s, y: (v.location.y - o.y) / s)
-                            Task { await model.click(canvasPoint: p) }
-                        }
-                    }
-            )
-        }
-    }
-}
-
-struct PlayerView: NSViewRepresentable {
-    let webView: WKWebView
-    func makeNSView(context: Context) -> WKWebView { webView }
-    func updateNSView(_ v: WKWebView, context: Context) {}
-}
-
-struct BoardTransport: View {
-    @ObservedObject var model: BoardEditorModel
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Button { model.togglePlay() } label: { Image(systemName: model.playing ? "pause.fill" : "play.fill") }
-                .keyboardShortcut(.space, modifiers: [])
-            Text(String(format: "%05.2f", model.time)).font(.body.monospacedDigit()).frame(width: 56, alignment: .trailing)
-            Slider(value: Binding(get: { model.time }, set: { t in Task { await model.seek(t) } }), in: 0...max(model.duration, 0.1))
-            Text(String(format: "%05.2f", model.duration)).font(.body.monospacedDigit()).foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 12).padding(.vertical, 6)
-    }
-}
-
-/// Beats (the lines) and camera shots on one strip, with the playhead.
-struct BoardTimelineStrip: View {
-    @ObservedObject var model: BoardEditorModel
-
-    var body: some View {
-        GeometryReader { g in
-            let d = max(model.duration, 0.1)
-            let x: (Double) -> Double = { $0 / d * g.size.width }
-            ZStack(alignment: .topLeading) {
-                Color(nsColor: .windowBackgroundColor)
-                // Beats.
-                ForEach(Array((model.doc?.beats ?? []).enumerated()), id: \.offset) { _, b in
-                    let s = (b["start"] as? Double) ?? 0, f = (b["finish"] as? Double) ?? s
-                    RoundedRectangle(cornerRadius: 4).fill(Color.green.opacity(0.25))
-                        .overlay(Text((b["vo"] as? String) ?? (b["label"] as? String) ?? "").font(.caption2).lineLimit(2).padding(3), alignment: .topLeading)
-                        .frame(width: max(4, x(f) - x(s)), height: 48).offset(x: x(s), y: 8)
-                        .onTapGesture { Task { await model.seek(s) } }
-                }
-                // Camera shots.
-                ForEach(Array((model.doc?.shots ?? []).enumerated()), id: \.offset) { _, sh in
-                    let s = (sh["start"] as? Double) ?? 0, du = (sh["duration"] as? Double) ?? 0
-                    RoundedRectangle(cornerRadius: 4).fill(Color.purple.opacity(0.3))
-                        .overlay(Text((sh["move"] as? String) ?? "").font(.caption2).lineLimit(1).padding(2), alignment: .leading)
-                        .frame(width: max(6, x(s + du) - x(s)), height: 24).offset(x: x(s), y: 64)
-                        .onTapGesture { Task { await model.seek(s) } }
-                }
-                // The selection's animations.
-                ForEach(Array(model.selectedAnimations.enumerated()), id: \.offset) { _, a in
-                    let s = (a["start"] as? Double) ?? 0, du = (a["duration"] as? Double) ?? 0.5
-                    RoundedRectangle(cornerRadius: 4).fill(Color.orange.opacity(0.35))
-                        .overlay(Text((a["preset"] as? String) ?? "keys").font(.caption2).lineLimit(1).padding(2), alignment: .leading)
-                        .frame(width: max(6, x(s + du) - x(s)), height: 22).offset(x: x(s), y: 96)
-                }
-                Rectangle().fill(Color.red).frame(width: 1.5).offset(x: x(model.time))
-            }
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0).onChanged { v in Task { await model.seek(v.location.x / g.size.width * d) } })
-        }
-    }
-}
-
-struct BoardInspector: View {
-    @ObservedObject var model: BoardEditorModel
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                if let id = model.selection, let e = model.selectedElement {
-                    ElementInspector(model: model, id: id, element: e).id(id)
-                    AnimationInspector(model: model)
-                } else {
-                    Text("Click something in the picture to edit it.").foregroundStyle(.secondary)
-                    ElementList(model: model)
-                }
-                Divider()
-                CameraInspector(model: model)
-                Divider()
-                HStack {
-                    Text("Beats").font(.headline)
-                    Spacer()
-                    Button("From Lines") { model.syncBeats() }.help("Set the beats to the project's lines")
-                }
-                Text("\(model.doc?.beats.count ?? 0) beats · \(model.project?.lines.count ?? 0) lines").font(.caption).foregroundStyle(.secondary)
-            }
-            .padding(12)
-        }
-    }
-}
-
-struct ElementList: View {
-    @ObservedObject var model: BoardEditorModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Elements").font(.headline)
-            ForEach(Array((model.doc?.elements ?? []).filter { $0["parent"] == nil }.prefix(80).enumerated()), id: \.offset) { _, e in
-                let id = e["id"] as? String ?? ""
-                Button {
-                    Task { await model.select(id) }
-                } label: {
-                    HStack {
-                        Text(id).lineLimit(1)
-                        Spacer()
-                        Text(e["type"] as? String ?? "").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                .buttonStyle(.plain)
-            }
-        }
-    }
-}
-
-/// Position, size, rotation, opacity, z and the type's own props (text, font size, colours).
-struct ElementInspector: View {
-    @ObservedObject var model: BoardEditorModel
-    let id: String
-    let element: [String: Any]
-    @StateObject private var text = LocalState("")
-    @StateObject private var next = LocalState("")
-    @StateObject private var focus = LocalState("")
-
-    private var props: [String: Any] { element["props"] as? [String: Any] ?? [:] }
-    private var type: String { element["type"] as? String ?? "" }
-
-    private func number(_ key: String, _ label: String, step: Double = 1) -> some View {
-        HStack {
-            Text(label).frame(width: 64, alignment: .leading)
-            TextField(label, value: Binding(get: { props[key] as? Double ?? 0 }, set: { model.set([key: $0], name: label) }),
-                      format: .number.precision(.fractionLength(0...2)))
-                .textFieldStyle(.roundedBorder)
-            Stepper("", value: Binding(get: { props[key] as? Double ?? 0 }, set: { model.set([key: $0], name: label) }), step: step).labelsHidden()
-            Button { model.keyframe(key) } label: { Image(systemName: "diamond") }.buttonStyle(.plain).help("Keyframe \(label) at the playhead")
-        }
-    }
-
-    private func color(_ key: String, _ label: String) -> some View {
-        HStack {
-            Text(label).frame(width: 64, alignment: .leading)
-            TextField(label, text: Binding(get: { props[key] as? String ?? "" }, set: { model.set([key: $0], name: label) }))
-                .textFieldStyle(.roundedBorder)
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(id).font(.headline)
-                Text(type).font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button { Task { await model.select(nil) } } label: { Image(systemName: "xmark.circle") }.buttonStyle(.plain)
-            }
-            if type == "text" {
-                TextEditor(text: $text.value).font(.body).frame(height: 70).border(Color.secondary.opacity(0.3))
-                    .onAppear { text.value = props["text"] as? String ?? ((props["spans"] as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined() ?? "") }
-                Button("Apply Text") { model.set(["text": text.value], name: "Text") }
-                number("size", "Size")
-                color("color", "Colour")
-            }
-            number("x", "X", step: 10)
-            number("y", "Y", step: 10)
-            if props["w"] != nil || type != "text" { number("w", "Width", step: 10) }
-            if props["h"] != nil || ["shape", "sprite", "image"].contains(type) { number("h", "Height", step: 10) }
-            number("rotation", "Rotation", step: 5)
-            number("scale", "Scale", step: 0.05)
-            number("opacity", "Opacity", step: 0.1)
-            number("z", "Z")
-            if type == "shape" { color("fill", "Fill"); color("stroke", "Stroke") }
-            if type == "path" { color("stroke", "Stroke"); color("fill", "Fill"); number("draw", "Drawn", step: 0.1) }
-            if type == "code" {
-                TextEditor(text: $text.value).font(.system(.body, design: .monospaced)).frame(height: 120).border(Color.secondary.opacity(0.3))
-                    .onAppear { text.value = props["code"] as? String ?? "" }
-                Button("Apply Code") { model.set(["code": text.value], name: "Code") }
-                color("lang", "Language")
-                number("size", "Size")
-                color("theme", "Theme")
-                HStack {
-                    Text("Focus").frame(width: 64, alignment: .leading)
-                    TextField("lines, e.g. 2-3 (empty clears)", text: $focus.value).textFieldStyle(.roundedBorder)
-                    Button("At Playhead") { model.focusLines(focus.value) }
-                }
-            }
-            if type == "math" {
-                TextField("TeX", text: $text.value).textFieldStyle(.roundedBorder).font(.system(.body, design: .monospaced))
-                    .onAppear { text.value = props["tex"] as? String ?? "" }
-                Button("Apply TeX") { model.set(["tex": text.value], name: "TeX") }
-                number("size", "Size")
-                color("color", "Colour")
-            }
-            if type == "graph" {
-                TextField("f(x)", text: $text.value).textFieldStyle(.roundedBorder).font(.system(.body, design: .monospaced))
-                    .onAppear { text.value = props["fn"] as? String ?? "" }
-                Button("Apply f(x)") { model.set(["fn": text.value], name: "Function") }
-                color("stroke", "Stroke")
-                number("dotT", "Dot", step: 0.05)
-            }
-            if type == "axes" { color("stroke", "Stroke"); number("draw", "Drawn", step: 0.1) }
-            if let key = BoardEditorModel.morphable[type] {
-                Divider()
-                Text("Morph to next").font(.subheadline.weight(.semibold))
-                TextEditor(text: $next.value).font(.system(.body, design: .monospaced)).frame(height: type == "code" ? 110 : 44).border(Color.secondary.opacity(0.3))
-                    .onAppear { next.value = model.lastState(id) }
-                HStack {
-                    Text(key == "code" ? "Kept tokens glide, removed fade, added grow." : key == "tex" ? "Matching symbols move into place." : key == "fn" ? "The curve bends into the new one." : "The outline reshapes.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Morph at Playhead") { model.morphToNext(next.value) }.disabled(next.value.isEmpty || next.value == model.lastState(id))
-                }
-            }
-        }
-    }
-}
-
-struct AnimationInspector: View {
-    @ObservedObject var model: BoardEditorModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Animation").font(.headline)
-                Spacer()
-                Menu("Add at Playhead") {
-                    ForEach(BoardEditorModel.presets, id: \.self) { p in Button(p) { model.addPreset(p) } }
-                }.fixedSize()
-            }
-            ForEach(Array(model.selectedAnimations.enumerated()), id: \.offset) { _, a in
-                let aid = a["id"] as? String ?? ""
-                HStack {
-                    Text((a["preset"] as? String) ?? "keys: " + ((a["tracks"] as? [String: Any])?.keys.sorted().joined(separator: ",") ?? "")).lineLimit(1)
-                    Spacer()
-                    if a["preset"] != nil {
-                        TextField("at", value: Binding(get: { a["start"] as? Double ?? 0 }, set: { model.updateAnimation(aid, start: $0) }),
-                                  format: .number.precision(.fractionLength(0...2))).frame(width: 52)
-                        TextField("for", value: Binding(get: { a["duration"] as? Double ?? 0.5 }, set: { model.updateAnimation(aid, duration: $0) }),
-                                  format: .number.precision(.fractionLength(0...2))).frame(width: 44)
-                    }
-                    Button { model.removeAnimation(aid) } label: { Image(systemName: "minus.circle") }.buttonStyle(.plain)
-                }
-                .font(.callout)
-            }
-        }
-    }
-}
-
-struct CameraInspector: View {
-    @ObservedObject var model: BoardEditorModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Camera").font(.headline)
-                Spacer()
-                Menu("Add Shot") {
-                    ForEach(BoardEditorModel.moves, id: \.self) { m in Button(m) { model.addShot(move: m) } }
-                }.fixedSize().help("At the playhead, framing the selection (or everything)")
-            }
-            ForEach(Array((model.doc?.shots ?? []).enumerated()), id: \.offset) { _, s in
-                let id = s["id"] as? String ?? ""
-                HStack {
-                    Button(String(format: "%.1f", s["start"] as? Double ?? 0)) { Task { await model.seek(s["start"] as? Double ?? 0) } }
-                        .buttonStyle(.plain).font(.callout.monospacedDigit())
-                    Picker("", selection: Binding(get: { s["move"] as? String ?? "ease" }, set: { model.updateShot(id, ["move": $0]) })) {
-                        ForEach(BoardEditorModel.moves, id: \.self) { Text($0).tag($0) }
-                    }.labelsHidden().frame(width: 110)
-                    TextField("for", value: Binding(get: { s["duration"] as? Double ?? 1 }, set: { model.updateShot(id, ["duration": $0]) }),
-                              format: .number.precision(.fractionLength(0...2))).frame(width: 44)
-                    Spacer()
-                    Button { model.removeShot(id) } label: { Image(systemName: "minus.circle") }.buttonStyle(.plain)
-                }
-            }
-        }
     }
 }
 

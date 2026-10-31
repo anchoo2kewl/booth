@@ -128,9 +128,13 @@ enum MCPServer {
         tool("app", """
              Drive the running app (starts it). action status | open_project{project} | set_mode{mode:booth|stage|cuttingRoom|board} | play | pause \
              | seek{t} | select_line{line} | open_teleprompter | record_start{kind:full|line|stage, line, source:display|window|area, window, \
-             mic, camera, system_audio, countdown, new_project} | record_pause | marker | record_stop.
+             mic, camera, system_audio, countdown, new_project} | record_pause | marker | record_stop | board{project, select:id|[ids]|null, \
+             shot:id|null, seek, play, zoom:px/s|"fit", view:camera|free, auto_key, library} (Board editor UI; opens the project in Board; \
+             replies with its state: selection, playhead, camera, view, auto-key) | board_debug{snapshot:path.png}.
              """, ["action": S, "project": S, "mode": S, "t": N, "line": I, "kind": S, "source": S, "window": S, "mic": B, "camera": B,
-                   "system_audio": B, "countdown": B, "new_project": B], required: ["action"]),
+                   "system_audio": B, "countdown": B, "new_project": B, "select": ["description": "element id, [ids] or null"], "shot": S,
+                   "seek": N, "play": B, "zoom": ["description": "timeline px per second, or \"fit\""], "view": S, "auto_key": B, "library": B,
+                   "snapshot": S], required: ["action"]),
     ]
 
     static func tool(_ name: String, _ desc: String, _ props: [String: Any], required: [String] = []) -> [String: Any] {
