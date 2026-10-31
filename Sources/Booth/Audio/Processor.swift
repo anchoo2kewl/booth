@@ -97,6 +97,13 @@ enum Processor {
             DSP.compress(&x, fs: fs, thresholdDb: s.compThresholdDb, ratio: s.compRatio, attackMs: s.compAttackMs,
                          releaseMs: s.compReleaseMs, kneeDb: s.compKneeDb, makeupDb: s.compMakeupDb)
         }
+        // where the words are, measured on the voice as compressed (its consonants as bright as they'll be heard)
+        // and before any room is added; the gaps are silenced last
+        var gapMask: [Bool]?
+        if s.gapSilence > 0.01 {
+            try step(0.85, "Finding the gaps between words")
+            gapMask = Gaps.speechMask(x, fs: fs)
+        }
         // Loudness and the limiter, last.
         func level(_ x: inout [Float]) {
             if s.loudnessEnabled {
@@ -167,6 +174,10 @@ enum Processor {
         } else {
             try step(0.9, "Loudness")
             level(&x)
+        }
+        if let gapMask {
+            try step(0.98, "Silencing between words")
+            Gaps.apply(&x, fs: fs, mask: gapMask, amount: s.gapSilence)
         }
         try step(1, "Done")
         buf.samples = x

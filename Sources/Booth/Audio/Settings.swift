@@ -61,6 +61,9 @@ struct ChainSettings: Codable, Equatable {
     var warmth = 0.3
     var room = 0.25
 
+    /// Silence between words (Gaps): breaths, gulps and noise in the pauses go down; 1 = silent, 0 = untouched.
+    var gapSilence = 1.0
+
     var deessEnabled = true
     var deessFreq = 6000.0
     var deessThresholdDb = -30.0
@@ -181,7 +184,7 @@ struct Preset: Identifiable, Hashable {
             var s = ChainSettings()
             s.autoGainEnabled = false; s.toneRemovalEnabled = false; s.enhancer = .off; s.gateEnabled = false
             s.hpfEnabled = false; s.denoiseEnabled = false; s.eqEnabled = false
-            s.deessEnabled = false; s.compEnabled = false; s.loudnessEnabled = false; s.limiterEnabled = false; s.studioEnabled = false
+            s.deessEnabled = false; s.compEnabled = false; s.loudnessEnabled = false; s.limiterEnabled = false; s.studioEnabled = false; s.gapSilence = 0
             return s
         }()),
     ]

@@ -18,6 +18,8 @@ enum Entry {
             SaveMergeTests.run()
         } else if args.first == "finish-test" {
             FinishTests.run(Array(args.dropFirst()))
+        } else if args.first == "gap-test" {
+            GapTests.run(Array(args.dropFirst()))
         } else if args.first == "studio-test" {
             StudioTests.run(Array(args.dropFirst()))
         } else if args.first == "plosive-test" {

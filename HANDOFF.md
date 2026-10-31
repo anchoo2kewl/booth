@@ -34,6 +34,11 @@
   `studio-test [take.wav…]` checks the measurement and the match and prints a take's balance against the target.
 - Process guard: the stamp no longer includes EQ band ids (new every launch) and sorts keys, so "Processed ✓" holds
   across launches. Control/MCP `app process{preset?}` runs the app's own Process (with the user's plosive/studio choices).
+- **Silence between words** (Audio/Gaps.swift, `gapSilence`, default 100%; 0% = untouched; Process panel slider):
+  speech is found by its pitch (breaths and gulps have none), widened onto the word's consonants (crossing a stop's
+  closure), measured after compression and applied last. `gap-test <dir> [take.wav] [preset]`: synthetic checks, and on
+  a real take nothing at speaking level is turned down and whisper hears the same words (differences only count where
+  audio near the word changed). On ciso-ep1: 31 gaps, 21 s silenced, loudest removed −38 dBFS.
 - **4K pictures**: Board renders the film at the chosen resolution (toolbar menu 1080p/1440p/4K; `board resolution
   <project> 4k`); it's drawn at 4K, not enlarged. Changing it makes the picture stale. Render bitrate capped at 60 Mbps.
 - ciso-ep1: the Shield is now AI Agent Shield's logo (kit assets shield-logo[-stop], shield-ripple[-stop]): blue

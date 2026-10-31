@@ -160,6 +160,8 @@ struct Inspector: View {
                 LabeledSlider("Pop reduction", value: $state.plosiveAmount, range: 4...24, format: "%.0f dB")
                 LabeledSlider("Catch milder pops", value: $state.plosiveSensitivity, range: 0...1, format: "%.2f")
             }
+            LabeledSlider("Silence between words", value: $state.gapSilence, range: 0...1, format: "%.0f%%", scale: 100)
+                .help("Breaths, gulps and noise between words: 100% makes the pauses silent, 0% leaves them as recorded")
             Toggle("Studio sound", isOn: $state.studio)
                 .help("Tone matched to a finished broadcast voice-over (any mic and room lands in the same place), a little warmth, and an optional small room")
             if state.studio {
