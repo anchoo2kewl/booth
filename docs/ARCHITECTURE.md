@@ -230,6 +230,39 @@ caption style and source, the last export settings), read leniently so fields ad
 - **Handoff.** `Handoff.sendToBooth(job, state:)` renders an H.264 into the exports folder and opens it in Booth with
   lines drafted from the transcript (or a transcription of the mix).
 
+### Music (`Core/Music/`)
+
+Background music for every mode, mixed by finishing.
+
+- **Generator.** `MusicGenerator.render(MusicSpec)` → `StereoBuffer` (48 kHz). A spec is a mood (calm, uplifting,
+  tech, warm, pulse) with optional tempo, key, mode, drums, an energy, a seed, an exact length, section starts and
+  speech ranges. The mood picks a progression per seed; chords are voiced for the smallest movement; layers (detuned
+  polyBLEP saw pad through an SVF low-pass and chorus, FM keys or a Karplus–Strong pluck, sine bass, arpeggio with a
+  ping-pong echo, kick and shaker) each enter above their own energy threshold; the energy curve has a sparse intro,
+  a swell into each section, a dip under speech and a thin tonic ending; a Freeverb-style stereo reverb; the master
+  is −16 LUFS (`MusicLevels.integrated`, BS.1770 stereo) under −1 dBTP (linked limiter). Deterministic (SplitMix64
+  seeded). `MusicGenerator.file(spec, in:)` caches the WAV by the spec's hash. `MusicAnalysis.of` stands in for
+  listening: loudness, peaks, DC, clipping, octave balance, narrow resonances, clicks, the tail.
+- **Library.** `Openverse.search` (CC0/PD by default, CC BY only when attribution is allowed, never NC/ND/SA, only
+  formats AVFoundation decodes), `MusicLibrary.download` (into `~/Music/Booth/Library` or `$BOOTH_MUSIC_LIBRARY`, with
+  a `.license.json` sidecar, kept only if it decodes), `MusicLibrary.index` (folders, duration, tempo, loudness, cached).
+  `Project.credits` (`documents["credits"]`) holds attributions; `ExportService` writes `<name>.credits.txt`.
+- **Mix.** `MusicSettings` (in the finish document): auto-balance with `bedDb` (bed vs the voice's speech-gated
+  loudness, default −20 LU) or a fixed `gainDb`, a dip around 3 kHz (`voiceDipDb`), ducking (8 dB default), fades,
+  start offset, loop (cut to whole bars when `bpm` is known), and the `generated` spec. `AudioFinishing.mix` makes the
+  stereo `FinishedMix` (voice centred, music with its width) that every export uses (`finishStereo`);
+  `AudioFinishing.finish` is the mono view of it. `MusicMix.report` measures the result (voice, bed, music under
+  speech and in gaps, speech-band masking margin, true peak) and `MusicMix.preview(from:to:)` writes an AAC listen.
+- **API.** `MusicAPI.call(action, args) -> [String: Any]` is the one entry point for the CLI (`Booth music …`) and an
+  MCP tool: `search {query, allow_attribution?, n?, min?, max?}`, `library {folders?, n?}`, `generate {project?,
+  mood, tempo, key, minor, seed, length, intensity, drums, sections}`, `add {project, source: "gen" | path |
+  "openverse:<id>", allow_attribution?, bpm?}`, `mix {project, auto, bed, gain, duck, attack, release, hold, dip,
+  fade_in, fade_out, offset, loop}`, `report {project}`, `preview {project, from, to}`, `credits {project}`,
+  `remove {project}`. Results are small: lists as `cols` + `rows`, numbers to one decimal. To expose it over MCP,
+  register one `music` tool whose input is `{action, …args}` and return `MusicAPI.json(try MusicAPI.call(action, args))`.
+- **UI.** `MusicSection` (inside `FinishAudioSection`): Make / Library / Search, the balance, ducking, dip and fades,
+  **Check the Mix** and a 15 s **Listen**.
+
 **Every mode uses it the same way.** Booth, Stage and Cutting Room each build an `ExportJob` with their compositor
 for `ExportButton(make: { ExportModel(state:formats:makeJob:) })`, show `CaptionsSection` and `FinishAudioSection`,
 and voice through `Handoff.sendToBooth`. Stage and Cutting Room show `TranscriptEditor` and apply its cuts as one
@@ -323,3 +356,8 @@ Run `scripts/build.sh release`, then:
   audio-only files with caption sidecars; burned captions (a frame PNG to look at) with music and the leveler; a
   Stage cut exported and compared frame-for-frame with the uncut recording; and, given a Booth project (on a copy),
   that project exported at 720p with its script burned in.
+- **`Booth music-test <out-dir> [projects-dir] [project]`** checks music: generator determinism, exact lengths,
+  loudness and peaks, clean audio and an intro that builds, with one WAV per mood to listen to; the Openverse search
+  (licence filtering, a CC BY download with its sidecar, refusal without attribution, the library index); and, on a
+  copy of a project, auto-balance at −20 and −14 LU, ducking depth on a noise bed, the masking warning, an M4A export
+  with music (length, stereo, credits file) and a 15 s preview.
