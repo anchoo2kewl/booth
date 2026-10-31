@@ -512,9 +512,14 @@ enum TimelineEdit {
         }
         // The media sets the length. Callouts, lines and captions moved past the end don't stretch the video; a
         // timeline with no media at all takes its length from whatever it has.
-        let live = tl.tracks.filter { !$0.onSourceClock && $0.kind != .effect }
+        // Background music is looped and trimmed to the edit by AudioFinishing, so it follows the length rather than
+        // setting it (otherwise a cut after adding music would leave the timeline as long as before).
+        let live = tl.tracks.filter { !$0.onSourceClock && $0.kind != .effect && $0.role != TrackRoles.music }
         let media = live.filter { [.video, .audio].contains($0.kind) }.flatMap { $0.clips.map(\.end) }
         let ends = media.isEmpty ? live.flatMap { $0.clips.map(\.end) } : media
         if let m = ends.max(), m > 0 { tl.duration = m }
+        if let i = tl.tracks.firstIndex(where: { $0.role == TrackRoles.music }) {
+            for j in tl.tracks[i].clips.indices { tl.tracks[i].clips[j].start = 0; tl.tracks[i].clips[j].end = tl.duration }
+        }
     }
 }

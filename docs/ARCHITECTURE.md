@@ -300,6 +300,31 @@ Modes get the shared `AppState`, which holds:
 
 `Modes.all` lists the modes in switcher order. ⌘1, ⌘2 and ⌘3 switch between them.
 
+### 7. MCP and live control (`MCP/`, `Core/Control.swift`, `Views/ControlActions.swift`)
+
+`Booth mcp` is a stdio MCP server over the same projects. It's designed around token cost:
+
+- **Replies** are compact text, capped near 6 KB; longer lists end with `… N more: <tool> cursor=<i>`. Seeing is one JPEG per
+  call (`LookSheet`): a contact sheet with burned-in times, or one frame or crop.
+- **Understanding** comes from `SessionAnalysis`, computed once per project and cached in `<project>/.mcp/analysis.json`
+  (keyed by the source files' paths, sizes and dates). It's on the picture's source clock and mapped through `TimeMap`
+  when reported, so it stays right after cuts: segments at window changes (Stage events) and scene changes (share of
+  changed cells between samples, local peaks ≥ 6%), split to ≤ 12 s; per segment the app/window, clicks, typing,
+  shortcuts, scrolling and idle; OCR of one frame (Vision); speech spans from a VAD over the mic or the picture's sound.
+- **Editing** is `edit` with a list of ops (`MCP/EditOps.swift`), applied to a copy through the shared edit model
+  (`TimelineEdit`, transcript cuts, `Captions`, `AudioFinishing`, `StageLook`) and saved only if every op succeeds.
+  `EditHistory` keeps the exact project.json from before each call in `.mcp/history/undo`, so `undo` is byte-for-byte
+  and survives restarts.
+- **Producing**: `render_preview` renders a trimmed copy at 360p while you wait; `export` and `send_to_booth` run as
+  background jobs (`Produce`), polled with `job`; their last status is also written to `.mcp/jobs/`.
+
+**Live control.** The app listens on a Unix domain socket, `~/Library/Application Support/Booth/control.sock`
+(owner-only). A client writes one JSON line (`{"action": …}`) and reads one JSON line back. `ControlActions` runs each
+request on the main actor: status, open_project, set_mode, play, pause, seek (the visible mode's own player, through
+`Playheads`), select_line, open_teleprompter, record_start/pause/marker/stop. Recording requests report missing
+permissions instead of raising system prompts. `app` in the MCP starts the app (`open -g`) if the socket isn't there.
+Sockets ignore SIGPIPE, and a bare connect (the liveness probe) gets no reply.
+
 ## How to add…
 
 **A mode.**
