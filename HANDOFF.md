@@ -53,6 +53,10 @@
 - **ciso-ep1**: `~/exp/agent-risk-motion/ciso-ep1.boothmotion` attached to the real project (backup `project.json.bak-20261030-230304`); it keeps its video, 10 lines and 4 takes (`keepVideo`). Motion render `motion/render.mp4` (1080p60, 74 s); export with the voice in `~/Movies/Booth/Exports/ciso-ep1-motion-1080p60.mp4`, matching the 540p preview frame for frame by eye (PSNR 27–40 dB vs the Chrome-rendered preview).
 - Fixed on the way: Diagram links from diamonds/ellipses; StageRenderer traps in checked builds; editor no longer rewrites scene.json on close; short names in the window title and Cutting Room menu.
 
+## ciso-ep1 second cut (2026-10-31)
+- `~/exp/agent-risk-motion/ciso-ep1-v2.boothmotion` (built by `tools/build-ep1-v2.mjs`; lines in `v2/lines.json`; dark go-draw sprites "ciso-ep1 v2 · …" via `tools/godraw-sprites-v2.mjs`). 86 s; motion timed to the words of each line at 4.3 syll/s.
+- Attached to the real project (backup `project.json.bak-20261031-v2attach`): the render is now the picture (`keepVideo` false, 86 s), lines 1–10 hold the new text and windows. The old takes in `passes/` were read against the old cut; the user records fresh takes. Not yet saved to `video-artifacts/scripts/ciso-ep1.md` (waits for the user's OK).
+
 ## Notes
 - `motion-test` on today's ciso-ep1 bundle (both the agent-risk-motion copy and the project's) fails one check, "live
   setProps edit changes the frame" (mean diff 0.00), with the build from before these changes too: the first text
