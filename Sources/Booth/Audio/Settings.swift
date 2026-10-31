@@ -29,6 +29,12 @@ struct ChainSettings: Codable, Equatable {
     var hpfEnabled = true
     var hpfHz = 80.0
 
+    /// Turn down the low thump of "p" and "b" pops (see Plosives).
+    var plosiveEnabled = true
+    var plosiveReductionDb = 14.0
+    /// 0…1: higher catches milder pops.
+    var plosiveSensitivity = 0.75
+
     var enhancer: Enhancer = Processor.deepFilterURL != nil ? .deepFilterNet : .off
     var enhanceAttenDb = 30.0        // DeepFilterNet attenuation limit; 100 = unlimited
 

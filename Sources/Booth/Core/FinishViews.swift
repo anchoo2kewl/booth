@@ -20,6 +20,7 @@ extension AppState {
         FinishSettings.save(s, to: &p)
         project = p
         persist(debounce: true)
+        if s.music != before.music || s.leveler != before.leveler { musicChanged() }
     }
 
     func chooseMusic() {
@@ -34,6 +35,7 @@ extension AppState {
         AudioFinishing.removeMusic(from: &p)
         project = p
         persist()
+        musicChanged()
     }
 
     /// The project's captions (the captions track).

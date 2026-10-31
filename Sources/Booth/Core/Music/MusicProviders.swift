@@ -197,9 +197,26 @@ enum YouTubeMusic {
         let base = "yt-\(i.id.filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" })-\(Int(s))-\(Int(len))"
         let dest = dir.appendingPathComponent(base + ".m4a")
         if !FileManager.default.fileExists(atPath: dest.path) {
-            _ = try run(["--no-playlist", "-f", "bestaudio", "-x", "--audio-format", "m4a", "--download-sections", "*\(s)-\(s + len)",
-                         "-o", dir.appendingPathComponent(base + ".%(ext)s").path, url])
-            guard FileManager.default.fileExists(atPath: dest.path) else { throw Failure.failed("no audio came back") }
+            // the whole soundtrack once per video (YouTube refuses partial downloads), then the section cut here
+            let idPart = i.id.filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+            let full = dir.appendingPathComponent("yt-\(idPart)-full.m4a")
+            if !FileManager.default.fileExists(atPath: full.path) {
+                do {
+                    _ = try run(["--no-playlist", "--no-progress", "-f", "bestaudio", "-x", "--audio-format", "m4a",
+                                 "-o", dir.appendingPathComponent("yt-\(idPart)-full.%(ext)s").path, url])
+                } catch let Failure.failed(m) where m.contains("403") || m.contains("Forbidden") {
+                    throw Failure.failed("YouTube refused the download; updating yt-dlp usually fixes it (brew upgrade yt-dlp)")
+                }
+                guard FileManager.default.fileExists(atPath: full.path) else { throw Failure.failed("no audio came back") }
+            }
+            guard let ff = ffmpegDir.map({ $0 + "/ffmpeg" }) else { throw Failure.failed("needs ffmpeg (brew install ffmpeg)") }
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: ff)
+            p.arguments = ["-v", "error", "-y", "-ss", String(s), "-t", String(len), "-i", full.path, "-vn", "-c:a", "aac", "-b:a", "256k", dest.path]
+            p.standardInput = FileHandle.nullDevice
+            try p.run()
+            p.waitUntilExit()
+            guard p.terminationStatus == 0, FileManager.default.fileExists(atPath: dest.path) else { throw Failure.failed("couldn't cut \(Int(s))–\(Int(s + len)) s") }
         }
         let clip = YouTubeClip(url: url, title: i.title, start: s, length: len)
         let info = LicenseInfo(source: "youtube", id: i.id, title: i.title, creator: nil, license: "youtube", licenseVersion: nil, licenseURL: nil,

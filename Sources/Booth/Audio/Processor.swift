@@ -62,6 +62,10 @@ enum Processor {
             try step(0.3, "High-pass")
             DSP.highPass(&x, fs: fs, hz: s.hpfHz)
         }
+        if s.plosiveEnabled {
+            try step(0.31, "Reducing plosives")
+            Plosives.reduce(&x, fs: fs, reductionDb: s.plosiveReductionDb, sensitivity: s.plosiveSensitivity)
+        }
         if s.denoiseEnabled {
             try step(0.32, "Denoising")
             x = DSP.denoise(x, fs: fs, reductionDb: s.denoiseReductionDb, strength: s.denoiseStrength) {

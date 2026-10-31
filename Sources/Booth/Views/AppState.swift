@@ -58,6 +58,10 @@ final class AppState: ObservableObject {
     @Published var presetName = "SM57"
     /// Output loudness for processing (LUFS). Saved with the project; the last value is the default for new ones.
     @Published var outputLUFS = UserDefaults.standard.object(forKey: "outputLUFS") as? Double ?? -14
+    /// Plosive reduction applied when processing (remembered): on/off, how much, how sensitive.
+    @Published var plosives = UserDefaults.standard.object(forKey: "plosives") as? Bool ?? true { didSet { UserDefaults.standard.set(plosives, forKey: "plosives") } }
+    @Published var plosiveAmount = UserDefaults.standard.object(forKey: "plosiveAmount") as? Double ?? 14 { didSet { UserDefaults.standard.set(plosiveAmount, forKey: "plosiveAmount") } }
+    @Published var plosiveSensitivity = UserDefaults.standard.object(forKey: "plosiveSensitivity") as? Double ?? 0.75 { didSet { UserDefaults.standard.set(plosiveSensitivity, forKey: "plosiveSensitivity") } }
     /// Loudness and peak of the project's processed audio, once it's been processed this session.
     @Published var processedLevel: Analysis?
     private var seenStamp: Date?
@@ -68,6 +72,17 @@ final class AppState: ObservableObject {
     @Published var time: Double = 0
     @Published var playing = false
     @Published var listen: Listen = .composite { didSet { if oldValue != listen { reloadPlayer() } } }
+    private var musicReload: Task<Void, Never>?
+    /// The music or how it's mixed changed: rebuild what plays (shortly, so a slider drag rebuilds once).
+    func musicChanged() {
+        musicReload?.cancel()
+        musicReload = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            guard let self, !Task.isCancelled, self.recording == nil else { return }
+            self.reloadPlayer()
+        }
+    }
+
     /// Play back with the project's music under the take (as it'll be mixed). Recording never plays it.
     @Published var withMusic = UserDefaults.standard.object(forKey: "playWithMusic") as? Bool ?? true {
         didSet { if oldValue != withMusic { UserDefaults.standard.set(withMusic, forKey: "playWithMusic"); if recording == nil { reloadPlayer() } } }
@@ -791,7 +806,27 @@ final class AppState: ObservableObject {
     // MARK: - Mic test
 
     private var currentPreset: Preset { Preset.all.first { $0.name == presetName } ?? Preset.all[0] }
-    private func settings(_ preset: Preset) -> ChainSettings { preset.settings.withOutput(lufs: outputLUFS) }
+    private func settings(_ preset: Preset) -> ChainSettings {
+        var s = preset.settings.withOutput(lufs: outputLUFS)
+        s.plosiveEnabled = plosives
+        s.plosiveReductionDb = plosiveAmount
+        s.plosiveSensitivity = plosiveSensitivity
+        return s
+    }
+
+    /// What processing would run now (the preset with output loudness and plosive choices), and whether the processed
+    /// file already came from exactly that and the current takes (so processing again would change nothing).
+    func processingSignature(_ presetName: String) -> String? {
+        guard let p = project, let preset = Preset.all.first(where: { $0.name == presetName }),
+              let d = try? JSONEncoder().encode(settings(preset)) else { return nil }
+        let take = ((try? FileManager.default.attributesOfItem(atPath: p.compositeURL.path))?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        return "\(preset.name)|\(take)|" + String(decoding: d, as: UTF8.self)
+    }
+    func alreadyProcessed(_ presetName: String) -> Bool {
+        guard let p = project, p.processedIsCurrent, let sig = processingSignature(presetName),
+              let done = try? String(contentsOf: p.processedURL.appendingPathExtension("settings"), encoding: .utf8) else { return false }
+        return done == sig
+    }
 
     /// Called when the output loudness slider is released: remember it, and re-render whatever was already processed.
     func outputLoudnessChanged() {
@@ -817,8 +852,12 @@ final class AppState: ObservableObject {
 
     // MARK: - Polish & export
 
+    /// Process the takes. It always starts from the raw takes (never from processed audio, so nothing is processed
+    /// twice), and does nothing when the processed file already came from these takes and these settings.
     func process(presetName: String) {
         guard var p = project, p.hasComposite, let preset = Preset.all.first(where: { $0.name == presetName }) else { return }
+        if alreadyProcessed(presetName) { message = "Already processed with these settings (from your raw takes)"; return }
+        let signature = processingSignature(presetName)
         p.preset = preset.name
         p.outputLUFS = outputLUFS
         project = p
@@ -830,6 +869,7 @@ final class AppState: ObservableObject {
                 let level = try await Task.detached {
                     let out = try VoiceChainEffect(settings: chain).process(try AudioIO.load(p.compositeURL))
                     try AudioIO.save(out, to: p.processedURL, format: .pcm24)
+                    try? signature?.write(to: p.processedURL.appendingPathExtension("settings"), atomically: true, encoding: .utf8)
                     return Analysis.of(out)
                 }.value
                 busy = nil

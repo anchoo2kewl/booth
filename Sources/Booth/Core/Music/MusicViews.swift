@@ -21,6 +21,7 @@ extension AppState {
                 try await MusicMix.useGenerated(spec, in: &p)
                 project = p
                 persist()
+                musicChanged()
                 message = "Music: \(spec.summary)"
             } catch {
                 message = "Music: \(error.localizedDescription)"
@@ -36,6 +37,7 @@ extension AppState {
                 try await MusicMix.use(url, in: &p, bpm: bpm)
                 project = p
                 persist()
+                musicChanged()
                 message = "Music: \(url.deletingPathExtension().lastPathComponent)"
             } catch {
                 message = "Music: \(error.localizedDescription)"
@@ -52,6 +54,7 @@ extension AppState {
                 try await MusicMix.useYouTube(url, start: start, length: length, in: &p)
                 project = p
                 persist()
+                musicChanged()
                 message = "Music: \(FinishSettings.of(p).music.youtube?.title ?? "YouTube"), looped"
             } catch {
                 message = error.localizedDescription

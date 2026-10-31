@@ -147,10 +147,19 @@ struct Inspector: View {
                 Picker("Preset", selection: $state.presetName) {
                     ForEach(Preset.all) { Text($0.name).tag($0.name) }
                 }
-                Button("Process") { state.process(presetName: state.presetName) }
+                let done = state.alreadyProcessed(state.presetName)
+                Button(done ? "Processed ✓" : "Process") { state.process(presetName: state.presetName) }
+                    .disabled(done)
+                    .help(done ? "Already processed from your raw takes with these settings; change a setting or a take to process again"
+                               : "Cleans up your raw takes (always from the raw takes, so nothing is processed twice)")
             }
             .disabled(!p.hasComposite || state.busy != nil)
             Text(Preset.all.first { $0.name == state.presetName }?.summary ?? "").font(.caption).foregroundStyle(.secondary)
+            Toggle("Reduce plosives (p and b pops)", isOn: $state.plosives)
+            if state.plosives {
+                LabeledSlider("Pop reduction", value: $state.plosiveAmount, range: 4...24, format: "%.0f dB")
+                LabeledSlider("Catch milder pops", value: $state.plosiveSensitivity, range: 0...1, format: "%.2f")
+            }
             OutputLoudness()
             if p.processedIsCurrent, let l = state.processedLevel {
                 Text(String(format: "Processed: %.1f LUFS · peak %.1f dBFS", l.lufs, l.peakDb))

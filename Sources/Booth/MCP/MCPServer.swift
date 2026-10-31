@@ -791,6 +791,11 @@ enum MCPServer {
             let settings = try ChainSettings.merged(overrides, over: preset.settings.withOutput(lufs: p.outputLUFS))
             let out = try VoiceChainEffect(settings: settings).process(try AudioIO.load(p.compositeURL))
             try AudioIO.save(out, to: p.processedURL, format: .pcm24)
+            // the same stamp the app writes, so it knows these takes are already processed with these settings
+            let take = ((try? FileManager.default.attributesOfItem(atPath: p.compositeURL.path))?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            if let d = try? JSONEncoder().encode(settings) {
+                try? ("\(preset.name)|\(take)|" + String(decoding: d, as: UTF8.self)).write(to: p.processedURL.appendingPathExtension("settings"), atomically: true, encoding: .utf8)
+            }
             p.preset = preset.name
             try ProjectStore.save(p)
             let an = Analysis.of(out)
