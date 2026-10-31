@@ -252,7 +252,9 @@ struct ExportButton: View {
     @StateObject private var sheet = LocalState<ExportModel?>(nil)
 
     var body: some View {
-        Button { sheet.value = make() } label: { Label(title, systemImage: "square.and.arrow.up") }
+        Button { sheet.value = make() } label: {
+            if title.isEmpty { Image(systemName: "square.and.arrow.up") } else { Label(title, systemImage: "square.and.arrow.up") }
+        }
             .sheet(item: $sheet.value) { m in ExportSheet(model: m) { sheet.value = nil } }
     }
 }

@@ -18,6 +18,21 @@
 3. ciso-ep1 script: the user is reading the third rewrite (natural-speech version); save to the .md when approved, then do episodes 2–8 in the same style.
 4. Later items in docs/ROADMAP.md. Publishing to GitHub needs the user's go-ahead.
 
+## Done 2026-10-31 (afternoon): fit, playback speed, ciso-ep1 third cut
+- **Fit**: the Board toolbar falls back to icons when the window is narrow and the canvas/inspector minimums came
+  down, so the window no longer outgrows the screen and pushes the sidebar off its left edge (the user's screenshot).
+- **Playback**: measured (JS ~2.5–3.5 ms a frame; the cost is drawing, not code, so a Rust rewrite wouldn't help).
+  The editor's playhead lives in its own object (`BoardClock`), so playing redraws the playhead and time only, not
+  the timeline's rows and inspector; motion blur (an SVG filter WebKit draws without the GPU) is skipped while
+  playing live (`boothMotion.lite`, kept for paused frames and renders); background blobs lost their blur filter.
+  Player features 3 (handheld camera, vignette, grain, lite); the editor upgrades a bundle's older player on open.
+  `board_debug{eval}` evaluates an expression in the player (diagnostics).
+- **ciso-ep1 third cut** (`agent-risk-motion` 34cbe2d): house style in `tools/signature.mjs` (see its header); 88 s;
+  `tools/check-edges.mjs` finds anything the frame cuts in half during holds (now none). Attached to the project
+  (backup `project.json.bak-20261031-v3attach`). The signature is a go-draw drawing ("Signature (redraw me with the
+  pencil)"); the user can redraw it, then rerun `godraw-sprites-ink.mjs` and the builder.
+- Tests at this point: board-edit-test, motion-test (all pass now, incl. the live-edit check), motion-manim-test.
+
 ## Done 2026-10-31: Board editor made direct, and the MCP can do all of it
 - **Canvas**: click/⇧-click select, drag move (live), resize handles (sprites keep aspect, ⇧ frees; text sides = wrap
   width, corners = font size), rotate handle (⇧ snaps 15°), hover outline, double-click/Return edits text, code or TeX

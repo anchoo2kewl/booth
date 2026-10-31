@@ -60,6 +60,11 @@ enum ControlActions {
                 guard let m = BoardEditorModel.current, let p = m.player else { throw Control.ControlError(message: "no Board editor open") }
                 let js = "JSON.stringify({iw: innerWidth, ih: innerHeight, t: window.boothMotion && boothMotion.time, d: window.boothMotion && boothMotion.duration, st: (document.querySelector('.bm-stage')||{style:{}}).style.transform, n: document.querySelectorAll('.bm-el').length})"
                 let info = (try? await p.eval(js)) as? String ?? "?"
+                // A diagnostic expression evaluated in the player's page (its result as a string).
+                if let expr = req["eval"] as? String {
+                    let v = try? await p.eval(expr)
+                    return ["result": v.map { "\($0)" } ?? "nil"]
+                }
                 if let path = req["snapshot"] as? String, let img = try? await p.frame(at: m.time, size: CGSize(width: 960, height: 540)) {
                     try? MotionRender.writePNG(img, to: URL(fileURLWithPath: path))
                 }

@@ -142,7 +142,7 @@ final class MotionPlayer: NSObject {
         if (cam) cam.style.filter = 'none';
         a.camera = { cx: v.cx, cy: v.cy, zoom: v.zoom, roll: 0, tiltX: 0, tiltY: 0 };
       }
-      E.install = function () { const a = api(); if (a && a.onTime !== apply) a.onTime = apply; };
+      E.install = function () { const a = api(); if (a && a.onTime !== apply) a.onTime = apply; if (a) a.lite = true; };
       E.setView = function (v) { E.view = v || null; const a = api(); if (a) a.seek(a.time); return E.state(); };
       E.fit = function () {
         const a = api(), s = a.getScene(), W = a.width, H = a.height;

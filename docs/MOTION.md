@@ -47,7 +47,9 @@ pixels**, angles in **degrees**, opacity 0–1. Ids are stable strings, unique a
   text's `font` is a key from here.
 - `background`: `{ "color": "paper", "grid": { "spacing": 40, "dot": 1.3, "color": "rgba(...)", "fadeBelowZoom": 0.35 },
   "blobs": [ { "x", "y", "r", "color", "parallax": 0.1, "drift": 30 } ] }`. The grid lives in the world (it moves
-  with the camera). Blobs are screen-space, with parallax against the camera.
+  with the camera). Blobs are screen-space, with parallax against the camera. Features 3 adds a finish over
+  everything: `"vignette": 0.5` (edge darkening, 0–1) and `"grain": { "opacity": 0.07, "fps": 12, "blend": "overlay" }`
+  (film grain; a number is the opacity).
 - `shadows`: named CSS box-shadows (`"card": "0 22px 50px -18px rgba(35,56,47,.25)"`).
 
 ### assets
@@ -141,8 +143,9 @@ Animatable props: `x, y, rotation, scale, scaleX, scaleY, rotateY, opacity, draw
 | `focus` / `unfocus` | code: a box glides to `lines` ([first, last] or one, 1-based) and the rest dims; `unfocus` clears it | `lines`, `dim` 0.28 |
 | `trace` | graph: the dot runs along the curve | `from` 0, `to` 1 |
 
-A player says what it supports in `boothMotion.features` (absent = 1). Booth gives a bundle its own newer player
-when an edit first uses a features-2 element or preset; the API stays version 1.
+A player says what it supports in `boothMotion.features` (absent = 1; 3 adds the hand-held camera, vignette, grain
+and `lite`). Booth gives a bundle its own newer player when an edit first uses a features-2 element or preset, and
+when the Board editor opens a bundle whose player is older than Booth's; the API stays version 1.
 
 ## Camera
 
@@ -158,7 +161,8 @@ The camera looks at the world layer. State: `cx, cy` (world point at screen cent
     { "id": "s5", "start": 27.75, "duration": 0.8, "move": "pull-back", "ease": "power3.inOut",
       "frame": { "ids": ["fence", "qCard"], "padding": 60, "safe": { "top": 250, "bottom": 140, "left": 60, "right": 60 } } }
   ],
-  "effects":    [ { "type": "shake", "start": 55.4, "duration": 0.5, "amp": 9, "freq": 70 } ],
+  "effects":    [ { "type": "handheld", "start": 0, "duration": 88, "amp": 5, "roll": 0.25, "speed": 1 },
+                  { "type": "shake", "start": 55.4, "duration": 0.5, "amp": 9, "freq": 70 } ],
   "motionBlur": { "enabled": true, "strength": 0.32, "zoomStrength": 0.1, "max": 34 }
 }
 ```
@@ -167,8 +171,9 @@ A shot interpolates from the camera state at its `start` to its target over `dur
 shots the camera holds. The target is either `to` (explicit; omitted fields keep their value) or `frame`: fit
 the world bounding box of the listed element ids into the screen minus `safe` margins, plus `padding`, capped
 at `maxZoom`. `move` is a label for editors (`push-in`, `pull-back`, `track`, `whip`, `crash-zoom`, `drift`,
-`orbit`, `tilt`); the motion comes from the target and the ease. Motion blur is directional and scales with
-the camera's screen-space speed.
+`orbit`, `tilt`, `pen`); the motion comes from the target and the ease. Motion blur is directional and scales with
+the camera's screen-space speed. Effects add on top of the shots: `shake` (a decaying jolt) and, features 3,
+`handheld` (a slow smooth wander in `amp` screen pixels and `roll` degrees, easing in and out over its span).
 
 ## Beats
 
@@ -179,7 +184,9 @@ informational: editors show them on the timeline; the player ignores them.
 
 ```ts
 boothMotion.apiVersion            // 1
-boothMotion.features              // 2 (code, math, axes/graph, manim-style presets); absent in older players
+boothMotion.features              // 3 (2: code, math, axes/graph, manim-style presets; 3: handheld, finish, lite)
+boothMotion.lite: boolean         // features 3: a live preview host sets it; motion blur (drawn without the GPU
+                                  // in WebKit) is skipped while playing, kept for paused frames and renders
 boothMotion.ready: Promise<void>  // resolves after the first successful load (fonts + sprites decoded)
 boothMotion.load(scene: object | string /* URL */, opts?: { baseURL?: string }): Promise<void>
 boothMotion.duration: number      // seconds

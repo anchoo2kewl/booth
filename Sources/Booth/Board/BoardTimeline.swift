@@ -160,10 +160,11 @@ struct TimelineRuler: View {
 }
 
 struct PlayheadLine: View {
-    @ObservedObject var model: BoardEditorModel
+    @ObservedObject var now: BoardClock
     let map: TLMap
+    init(model: BoardEditorModel, map: TLMap) { now = model.now; self.map = map }
     var body: some View {
-        Rectangle().fill(Color.red).frame(width: 1.5).offset(x: map.x(model.time)).allowsHitTesting(false)
+        Rectangle().fill(Color.red).frame(width: 1.5).offset(x: map.x(now.time)).allowsHitTesting(false)
     }
 }
 

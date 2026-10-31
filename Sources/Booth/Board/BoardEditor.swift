@@ -25,7 +25,13 @@ final class BoardEditorModel: ObservableObject {
     let projectID: String
     @Published var player: MotionPlayer?
     @Published var doc: MotionDocument?
-    @Published var time = 0.0
+    /// The playhead time lives in its own object so playback only redraws what shows it (the playhead line and the time),
+    /// not the timeline's rows and the inspector; a change while paused (a seek) still refreshes the whole editor.
+    let now = BoardClock()
+    var time: Double {
+        get { now.time }
+        set { if !playing { objectWillChange.send() }; now.time = newValue }
+    }
     @Published var duration = 0.0
     @Published var playing = false
     /// The primary selection; `multi` holds the others (shift-click).
@@ -101,6 +107,9 @@ final class BoardEditorModel: ObservableObject {
         guard let bundle else { return }
         do {
             let d = try MotionDocument.load(bundle)
+            // Players only add features under the same API, so an older copy in the bundle is brought up to Booth's
+            // (faster live playback, newer effects) before it's shown.
+            if let t = MotionDocument.playerTemplate { try? d.upgradePlayer(to: MotionDocument.playerFeatures(t)) }
             doc = d
             let p = MotionPlayer(bundle: bundle, offscreen: false, editor: true)
             player = p
@@ -157,7 +166,7 @@ final class BoardEditorModel: ObservableObject {
             if playing {
                 if time >= duration - 0.05 { await seek(0) }
                 await p.play()
-                clock = Timer.scheduledTimer(withTimeInterval: 1 / 15, repeats: true) { [weak self] _ in
+                clock = Timer.scheduledTimer(withTimeInterval: 1 / 30, repeats: true) { [weak self] _ in
                     MainActor.assumeIsolated {
                         guard let self else { return }
                         Task {
@@ -169,7 +178,8 @@ final class BoardEditorModel: ObservableObject {
             } else {
                 clock?.invalidate()
                 await p.pause()
-                time = await p.currentTime
+                let t = await p.currentTime
+                time = t
                 await refreshSelection()
             }
         }
@@ -1227,7 +1237,7 @@ struct BoardEditorHost: View {
                 BoardToolbar(model: model)
                 Divider()
                 VSplitView {
-                    BoardCanvas(model: model).frame(minWidth: 520, minHeight: 260)
+                    BoardCanvas(model: model).frame(minWidth: 340, minHeight: 220)
                     VStack(spacing: 0) {
                         BoardTransport(model: model)
                         Divider()
@@ -1236,7 +1246,7 @@ struct BoardEditorHost: View {
                     .frame(minHeight: 170, idealHeight: 280)
                 }
             }
-            BoardInspector(model: model).frame(minWidth: 300, idealWidth: 340, maxWidth: 460)
+            BoardInspector(model: model).frame(minWidth: 250, idealWidth: 320, maxWidth: 460)
         }
         .sheet(isPresented: $model.showLibrary) { BoardLibrary(model: model) }
         .onDisappear { model.close() }
@@ -1250,4 +1260,9 @@ struct BoardMode: BoothMode {
     let systemImage = "square.on.square.dashed"
 
     func makeView(_ state: AppState) -> AnyView { AnyView(BoardView().environmentObject(state)) }
+}
+
+/// The editor's playhead time (see `BoardEditorModel.now`).
+final class BoardClock: ObservableObject {
+    @Published var time = 0.0
 }

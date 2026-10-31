@@ -11,7 +11,7 @@
   const rngFrom = seed => { let s = (seed >>> 0) || 7; return () => (s = (s * 16807) % 2147483647) / 2147483647; };
 
   let scene = null, base = '', els = {}, order = [], animByEl = {}, effects = {}, stageScale = 1;
-  let root, stage, bgLayer, camEl, world, grid, screenLayer, blurNode, blobs = [];
+  let root, stage, bgLayer, camEl, world, grid, screenLayer, blurNode, blobs = [], grain = null;
   let curT = 0, clock = null, clockProxy = { t: 0 };
   let readyResolve; const ready = new Promise(r => (readyResolve = r));
 
@@ -36,7 +36,7 @@
 .bm-text{white-space:pre;-webkit-font-smoothing:antialiased}
 .bm-ln{display:block;overflow:hidden;padding-bottom:.14em;margin-bottom:-.14em}
 .bm-w{display:inline-block}
-.bm-blob{position:absolute;border-radius:50%;filter:blur(60px);left:0;top:0}
+.bm-blob{position:absolute;border-radius:50%;left:0;top:0}
 .bm-el svg{pointer-events:none}.bm-el svg path{pointer-events:visibleStroke}.bm-gen{pointer-events:none}.bm-layer{pointer-events:none}.bm-el{pointer-events:auto}.bm-stage img{pointer-events:none}`;
     stage = h('div', 'bm-stage', root);
     bgLayer = h('div', 'bm-layer', stage);
@@ -51,12 +51,26 @@
     // background
     const bg = scene.theme.background || {};
     stage.style.background = color(bg.color || '#fff');
-    blobs = (bg.blobs || []).map(b => { const n = h('div', 'bm-blob', bgLayer); n.style.width = n.style.height = b.r * 2 + 'px'; n.style.background = `radial-gradient(circle, ${color(b.color)} 0%, rgba(0,0,0,0) 70%)`; return { b, n }; });
+    blobs = (bg.blobs || []).map(b => { const n = h('div', 'bm-blob', bgLayer); n.style.width = n.style.height = b.r * 2 + 'px'; n.style.background = `radial-gradient(circle, ${color(b.color)} 0%, color-mix(in srgb, ${color(b.color)} 55%, transparent) 30%, color-mix(in srgb, ${color(b.color)} 18%, transparent) 55%, transparent 80%)`; return { b, n }; });
     grid = null;
     if (bg.grid) {
       grid = h('div', 'bm-el', world);
       const g = bg.grid, S = g.extent || 16000;
       Object.assign(grid.style, { left: -S / 2 + 'px', top: -S / 2 + 'px', width: S + 'px', height: S + 'px', backgroundImage: `radial-gradient(circle, ${color(g.color)} ${g.dot}px, transparent ${g.dot + .5}px)`, backgroundSize: `${g.spacing}px ${g.spacing}px`, backgroundPosition: `${S / 2 % g.spacing}px ${S / 2 % g.spacing}px` });
+    }
+    // finish over everything: a vignette and film grain (theme.background.vignette / grain)
+    grain = null;
+    if (bg.vignette || bg.grain) {
+      const fl = h('div', 'bm-layer', stage);
+      if (bg.vignette) { const v = typeof bg.vignette === 'number' ? bg.vignette : (bg.vignette.strength != null ? bg.vignette.strength : .45); fl.style.background = `radial-gradient(ellipse 75% 70% at 50% 50%, rgba(0,0,0,0) 55%, rgba(0,0,0,${v}) 100%)`; }
+      if (bg.grain) {
+        const g = typeof bg.grain === 'number' ? { opacity: bg.grain } : bg.grain, T = 256;
+        // one noise tile, rasterized once; each grain step only moves the layer (no repaint)
+        const noise = `<svg xmlns='http://www.w3.org/2000/svg' width='${T}' height='${T}'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 .5  0 0 0 0 .5  0 0 0 0 .5  0 0 0 1.6 -.3'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>`;
+        const n = h('div', null, fl);
+        Object.assign(n.style, { position: 'absolute', left: -T + 'px', top: -T + 'px', width: W + 2 * T + 'px', height: H + 2 * T + 'px', backgroundImage: `url("data:image/svg+xml,${noise.replace(/"/g, "'").replace(/</g, '%3C').replace(/>/g, '%3E')}")`, backgroundSize: `${T}px ${T}px`, opacity: g.opacity != null ? g.opacity : .06, mixBlendMode: g.blend || 'overlay', willChange: 'transform' });
+        grain = { n, fps: g.fps || 12, T, step: -1 };
+      }
     }
     fit(); window.addEventListener('resize', fit);
   }
@@ -919,6 +933,13 @@
     st = Object.assign({}, st);
     ((scene.camera || {}).effects || []).forEach(fx => {
       const ts = t - fx.start;
+      // a hand-held camera: slow, smooth wander (a few incommensurate sines) easing in and out over its span
+      if (fx.type === 'handheld' && ts >= 0 && ts < (fx.duration != null ? fx.duration : 1e9)) {
+        const d = fx.duration != null ? fx.duration : 1e9, k = clamp(ts / .8, 0, 1) * clamp((d - ts) / .8, 0, 1), sp = fx.speed || 1, a = (fx.amp != null ? fx.amp : 6) * k;
+        st.cx += (Math.sin(t * .73 * sp) + .6 * Math.sin(t * 1.91 * sp + 1.3) + .3 * Math.sin(t * 3.7 * sp + .4)) * a / st.zoom;
+        st.cy += (Math.sin(t * .61 * sp + 2.1) + .6 * Math.sin(t * 1.57 * sp + .7) + .3 * Math.sin(t * 3.1 * sp + 2.9)) * a * .8 / st.zoom;
+        st.roll = (st.roll || 0) + (Math.sin(t * .47 * sp + .9) + .5 * Math.sin(t * 1.23 * sp)) * (fx.roll != null ? fx.roll : .3) * k;
+      }
       if (fx.type === 'shake' && ts > 0 && ts < (fx.duration || .5)) { const d = Math.exp(-ts * 9); st.cx += Math.sin(ts * (fx.freq || 70)) * (fx.amp || 8) * d / st.zoom; st.cy += Math.cos(ts * (fx.freq || 70) * .8) * (fx.amp || 8) * .7 * d / st.zoom; }
     });
     return st;
@@ -930,10 +951,13 @@
     const mb = Object.assign({ enabled: true, strength: .32, zoomStrength: .1, max: 34 }, (scene.camera || {}).motionBlur || {});
     const vx = (c.cx - c0.cx) * c.zoom, vy = (c.cy - c0.cy) * c.zoom, vz = Math.abs(Math.log(c.zoom / c0.zoom)) * 900;
     const bx = clamp(Math.abs(vx) * mb.strength + vz * mb.zoomStrength, 0, mb.max), by = clamp(Math.abs(vy) * mb.strength + vz * mb.zoomStrength, 0, mb.max);
-    if (mb.enabled && (bx > .6 || by > .6)) { blurNode.setAttribute('stdDeviation', `${bx.toFixed(2)} ${by.toFixed(2)}`); camEl.style.filter = 'url(#bm-mb)'; } else camEl.style.filter = 'none';
+    // A host that plays live (an editor preview) can set `lite`: the blur filter is drawn without the GPU, so it's
+    // left out while playing and kept for paused frames and renders.
+    if (mb.enabled && !(api.lite && api.playing) && (bx > .6 || by > .6)) { blurNode.setAttribute('stdDeviation', `${bx.toFixed(2)} ${by.toFixed(2)}`); camEl.style.filter = 'url(#bm-mb)'; } else camEl.style.filter = 'none';
     const g = (scene.theme.background || {}).grid;
     if (grid && g) grid.style.opacity = clamp((c.zoom - (g.fadeBelowZoom || .35)) / .5, .25, 1);
     blobs.forEach(({ b, n }, i) => { n.style.transform = `translate(${b.x - c.cx * (b.parallax || 0) - b.r + Math.sin(t * .25 + i) * (b.drift || 0)}px,${b.y - c.cy * (b.parallax || 0) - b.r + Math.cos(t * .2 + i * 2) * (b.drift || 0) * .8}px)`; });
+    if (grain) { const k = Math.floor(t * grain.fps); if (k !== grain.step) { grain.step = k; const r = x => { x = Math.sin(k * 12.9898 + x * 78.233) * 43758.5453; return x - Math.floor(x); }; grain.n.style.transform = `translate(${Math.round(r(1) * grain.T)}px,${Math.round(r(2) * grain.T)}px)`; } }
     api.camera = c;
   }
 
@@ -978,10 +1002,11 @@
   const api = {
     apiVersion: 1,
     // 2: code, math, axes, graph; Write/Create/Transform/Indicate/Circumscribe, focus, trace; path fill and morph
-    features: 2,
+    // 3: hand-held camera effect, vignette and grain, `lite` playback
+    features: 3,
     ready,
     load,
-    duration: 0, fps: 60, width: 0, height: 0, camera: null,
+    duration: 0, fps: 60, width: 0, height: 0, camera: null, lite: false,
     get time() { return curT; },
     get playing() { return !!clock && !clock.paused(); },
     seek(t) { if (!scene) return; if (clock) clock.pause(); clockProxy.t = t; if (clock) clock.time(clamp(t, 0, scene.canvas.duration), true); render(t); },

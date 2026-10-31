@@ -9,11 +9,25 @@ struct BoardToolbar: View {
     @ObservedObject var model: BoardEditorModel
 
     var body: some View {
-        HStack(spacing: 10) {
-            Button { model.showLibrary = true } label: { Label("Add", systemImage: "plus.rectangle.on.rectangle") }
+        // Full labels when there's room, icons (with the same help) when the window is narrow, so the toolbar never
+        // pushes the window wider than the screen and the sidebar off its left edge.
+        ViewThatFits(in: .horizontal) {
+            bar(compact: false)
+            bar(compact: true)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+    }
+
+    @ViewBuilder private func item(_ title: String, _ icon: String, compact: Bool) -> some View {
+        if compact { Image(systemName: icon) } else { Label(title, systemImage: icon) }
+    }
+
+    private func bar(compact: Bool) -> some View {
+        HStack(spacing: compact ? 6 : 10) {
+            Button { model.showLibrary = true } label: { item("Add", "plus.rectangle.on.rectangle", compact: compact) }
                 .help("Library: text, shapes, code, math, graphs, sprites from the scene and go-draw (⇧⌘L)")
                 .keyboardShortcut("l", modifiers: [.command, .shift])
-            Menu("Quick Add") {
+            Menu {
                 Button("Text") { model.addText() }
                 Button("Rectangle") { model.addShape("rect") }
                 Button("Ellipse") { model.addShape("ellipse") }
@@ -25,9 +39,10 @@ struct BoardToolbar: View {
                 Button("Axes and Graph") { model.addGraph() }
                 Divider()
                 Button("New Sprite in go-draw…") { Task { await model.newSpriteInGoDraw() } }
-            }
+            } label: { item("Quick Add", "bolt", compact: compact) }
+            .help("Quick Add")
             .fixedSize()
-            Button("Import/Refresh from go-draw") { Task { await model.importAndRefresh() } }
+            Button { Task { await model.importAndRefresh() } } label: { item(compact ? "go-draw" : "Import/Refresh from go-draw", "arrow.triangle.2.circlepath", compact: compact) }
                 .help(model.pendingSprites.isEmpty ? "Re-export sprites whose go-draw drawing changed" : "Bring in \(model.pendingSprites.count) new drawing(s) and re-export changed sprites")
                 .onAppear { Task { await model.loadDrawings() } }
             Divider().frame(height: 18)
@@ -38,20 +53,20 @@ struct BoardToolbar: View {
             }
             .disabled(model.selection == nil)
             if let url = model.project.flatMap(BoardProject.document)?.source?.editURL {
-                Button("Open in go-draw") { NSWorkspace.shared.open(url) }
+                Button { NSWorkspace.shared.open(url) } label: { item("Open in go-draw", "pencil.and.outline", compact: compact) }.help("Open in go-draw")
             }
-            Spacer()
+            Spacer(minLength: 0)
             if let r = model.rendering {
-                ProgressView(value: r).frame(width: 120)
-                Text("Rendering").font(.caption).foregroundStyle(.secondary)
+                ProgressView(value: r).frame(width: compact ? 60 : 120)
+                if !compact { Text("Rendering").font(.caption).foregroundStyle(.secondary) }
             } else if model.stale {
-                Button("Render Picture") { Task { _ = await model.renderPicture() } }
+                Button { Task { _ = await model.renderPicture() } } label: { item("Render Picture", "film", compact: compact) }
                     .help("Booth, Cutting Room and export use the rendered picture; it's out of date after edits")
             }
-            Button("Voice it in Booth") { model.voiceInBooth() }
-            ExportButton(make: { model.exportModel() })
+            Button { model.voiceInBooth() } label: { item("Voice it in Booth", "mic", compact: compact) }.help("Voice it in Booth")
+            ExportButton(make: { model.exportModel() }, title: compact ? "" : "Export…").help("Export…")
         }
-        .padding(.horizontal, 12).padding(.vertical, 8)
+        .lineLimit(1)
     }
 }
 
@@ -539,7 +554,7 @@ struct BoardTransport: View {
         HStack(spacing: 10) {
             Button { model.togglePlay() } label: { Image(systemName: model.playing ? "pause.fill" : "play.fill") }
                 .keyboardShortcut(.space, modifiers: [])
-            Text(String(format: "%05.2f", model.time)).font(.body.monospacedDigit()).frame(width: 56, alignment: .trailing)
+            PlayheadTime(now: model.now)
             Text("/ " + String(format: "%05.2f", model.duration)).font(.body.monospacedDigit()).foregroundStyle(.secondary)
             Divider().frame(height: 16)
             Toggle(isOn: Binding(get: { model.autoKey }, set: { model.autoKey = $0 })) {
@@ -563,5 +578,13 @@ struct BoardTransport: View {
             if let n = model.undoName { Text("Undo \(n)").font(.caption).foregroundStyle(.secondary) }
         }
         .padding(.horizontal, 12).padding(.vertical, 6)
+    }
+}
+
+/// The transport's time readout (follows the playhead without redrawing the rest of the editor).
+struct PlayheadTime: View {
+    @ObservedObject var now: BoardClock
+    var body: some View {
+        Text(String(format: "%05.2f", now.time)).font(.body.monospacedDigit()).frame(width: 56, alignment: .trailing)
     }
 }
