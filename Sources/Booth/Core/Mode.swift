@@ -35,7 +35,7 @@ struct ModeCommand: Identifiable {
 /// Every mode the app knows, in switcher order. Add a mode by implementing `BoothMode` and listing it here.
 @MainActor
 enum Modes {
-    static let all: [any BoothMode] = [VoiceOverMode(), StageMode(), CuttingRoomMode()]
+    static let all: [any BoothMode] = [VoiceOverMode(), StageMode(), CuttingRoomMode(), BoardMode()]
     static func mode(_ id: String) -> any BoothMode { all.first { $0.id == id } ?? all[0] }
 }
 
@@ -53,7 +53,7 @@ struct ModePicker: View {
         .labelStyle(.titleAndIcon)
         .fixedSize()
         .disabled(state.recording != nil)
-        .help("Booth voices a video, Stage records your screen, Cutting Room edits")
+        .help("Booth voices a video, Stage records your screen, Cutting Room edits, Board makes a motion video")
     }
 }
 

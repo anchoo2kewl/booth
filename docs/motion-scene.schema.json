@@ -1,0 +1,720 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://aiagentlens.com/schemas/boothmotion-1.json",
+ "title": "boothMotion scene (format v1)",
+ "type": "object",
+ "required": [
+  "format",
+  "version",
+  "canvas",
+  "theme",
+  "elements"
+ ],
+ "properties": {
+  "format": {
+   "const": "boothmotion"
+  },
+  "version": {
+   "const": 1
+  },
+  "meta": {
+   "type": "object",
+   "properties": {
+    "title": {
+     "type": "string"
+    },
+    "script": {
+     "type": "string"
+    },
+    "notes": {
+     "type": "string"
+    }
+   }
+  },
+  "canvas": {
+   "type": "object",
+   "required": [
+    "width",
+    "height",
+    "fps",
+    "duration"
+   ],
+   "properties": {
+    "width": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "height": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "fps": {
+     "type": "number",
+     "minimum": 1
+    },
+    "duration": {
+     "type": "number",
+     "exclusiveMinimum": 0
+    }
+   }
+  },
+  "theme": {
+   "type": "object",
+   "properties": {
+    "colors": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "string"
+     }
+    },
+    "fonts": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "object",
+      "required": [
+       "family"
+      ],
+      "properties": {
+       "family": {
+        "type": "string"
+       },
+       "src": {
+        "type": "string"
+       },
+       "weight": {
+        "type": "string"
+       }
+      }
+     }
+    },
+    "shadows": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "string"
+     }
+    },
+    "background": {
+     "type": "object",
+     "properties": {
+      "color": {
+       "type": "string",
+       "description": "theme colour key or CSS colour/gradient"
+      },
+      "grid": {
+       "type": "object",
+       "properties": {
+        "spacing": {
+         "type": "number"
+        },
+        "dot": {
+         "type": "number"
+        },
+        "color": {
+         "type": "string",
+         "description": "theme colour key or CSS colour/gradient"
+        },
+        "fadeBelowZoom": {
+         "type": "number"
+        },
+        "extent": {
+         "type": "number"
+        }
+       }
+      },
+      "blobs": {
+       "type": "array",
+       "items": {
+        "type": "object",
+        "required": [
+         "x",
+         "y",
+         "r",
+         "color"
+        ],
+        "properties": {
+         "x": {
+          "type": "number"
+         },
+         "y": {
+          "type": "number"
+         },
+         "r": {
+          "type": "number"
+         },
+         "color": {
+          "type": "string",
+          "description": "theme colour key or CSS colour/gradient"
+         },
+         "parallax": {
+          "type": "number"
+         },
+         "drift": {
+          "type": "number"
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "assets": {
+   "type": "object",
+   "additionalProperties": {
+    "type": "object",
+    "required": [
+     "type",
+     "src"
+    ],
+    "properties": {
+     "type": {
+      "enum": [
+       "svg",
+       "image"
+      ]
+     },
+     "src": {
+      "type": "string"
+     },
+     "width": {
+      "type": "number"
+     },
+     "height": {
+      "type": "number"
+     },
+     "pad": {
+      "type": "number"
+     },
+     "source": {
+      "type": "object",
+      "properties": {
+       "tool": {
+        "type": "string"
+       },
+       "id": {
+        "type": "string"
+       },
+       "url": {
+        "type": "string"
+       },
+       "title": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   }
+  },
+  "elements": {
+   "type": "array",
+   "items": {
+    "$ref": "#/$defs/element"
+   }
+  },
+  "animations": {
+   "type": "array",
+   "items": {
+    "$ref": "#/$defs/animation"
+   }
+  },
+  "camera": {
+   "type": "object",
+   "properties": {
+    "initial": {
+     "$ref": "#/$defs/camState"
+    },
+    "shots": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "id",
+       "start",
+       "duration"
+      ],
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "start": {
+        "type": "number"
+       },
+       "duration": {
+        "type": "number",
+        "minimum": 0
+       },
+       "move": {
+        "enum": [
+         "push-in",
+         "pull-back",
+         "track",
+         "whip",
+         "crash-zoom",
+         "drift",
+         "orbit",
+         "tilt",
+         "hold",
+         "cut"
+        ]
+       },
+       "ease": {
+        "type": "string"
+       },
+       "to": {
+        "$ref": "#/$defs/camState"
+       },
+       "frame": {
+        "type": "object",
+        "required": [
+         "ids"
+        ],
+        "properties": {
+         "ids": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         },
+         "padding": {
+          "type": "number"
+         },
+         "maxZoom": {
+          "type": "number"
+         },
+         "safe": {
+          "type": "object",
+          "properties": {
+           "top": {
+            "type": "number"
+           },
+           "bottom": {
+            "type": "number"
+           },
+           "left": {
+            "type": "number"
+           },
+           "right": {
+            "type": "number"
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "effects": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "type",
+       "start"
+      ],
+      "properties": {
+       "type": {
+        "enum": [
+         "shake"
+        ]
+       },
+       "start": {
+        "type": "number"
+       },
+       "duration": {
+        "type": "number"
+       },
+       "amp": {
+        "type": "number"
+       },
+       "freq": {
+        "type": "number"
+       }
+      }
+     }
+    },
+    "motionBlur": {
+     "type": "object",
+     "properties": {
+      "enabled": {
+       "type": "boolean"
+      },
+      "strength": {
+       "type": "number"
+      },
+      "zoomStrength": {
+       "type": "number"
+      },
+      "max": {
+       "type": "number"
+      }
+     }
+    }
+   }
+  },
+  "beats": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "required": [
+     "id",
+     "start",
+     "finish"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "start": {
+      "type": "number"
+     },
+     "finish": {
+      "type": "number"
+     },
+     "line": {
+      "type": "integer"
+     },
+     "label": {
+      "type": "string"
+     },
+     "vo": {
+      "type": "string"
+     }
+    }
+   }
+  }
+ },
+ "$defs": {
+  "camState": {
+   "type": "object",
+   "properties": {
+    "cx": {
+     "type": "number"
+    },
+    "cy": {
+     "type": "number"
+    },
+    "zoom": {
+     "type": "number",
+     "exclusiveMinimum": 0
+    },
+    "roll": {
+     "type": "number"
+    },
+    "tiltX": {
+     "type": "number"
+    },
+    "tiltY": {
+     "type": "number"
+    }
+   }
+  },
+  "element": {
+   "type": "object",
+   "required": [
+    "id",
+    "type",
+    "props"
+   ],
+   "properties": {
+    "id": {
+     "type": "string",
+     "pattern": "^[A-Za-z0-9_.:-]+$"
+    },
+    "type": {
+     "enum": [
+      "text",
+      "sprite",
+      "shape",
+      "path",
+      "group",
+      "image"
+     ]
+    },
+    "name": {
+     "type": "string"
+    },
+    "parent": {
+     "type": "string"
+    },
+    "layer": {
+     "enum": [
+      "world",
+      "screen"
+     ]
+    },
+    "props": {
+     "type": "object",
+     "properties": {
+      "x": {
+       "type": "number"
+      },
+      "y": {
+       "type": "number"
+      },
+      "w": {
+       "type": "number"
+      },
+      "h": {
+       "type": "number"
+      },
+      "anchorX": {
+       "type": "number"
+      },
+      "anchorY": {
+       "type": "number"
+      },
+      "rotation": {
+       "type": "number"
+      },
+      "scale": {
+       "type": "number"
+      },
+      "scaleX": {
+       "type": "number"
+      },
+      "scaleY": {
+       "type": "number"
+      },
+      "rotateY": {
+       "type": "number"
+      },
+      "opacity": {
+       "type": "number",
+       "minimum": 0,
+       "maximum": 1
+      },
+      "z": {
+       "type": "number"
+      },
+      "visible": {
+       "type": "boolean"
+      },
+      "blur": {
+       "type": "number"
+      },
+      "text": {
+       "type": "string"
+      },
+      "spans": {
+       "type": "array",
+       "items": {
+        "type": "object",
+        "required": [
+         "text"
+        ],
+        "properties": {
+         "text": {
+          "type": "string"
+         },
+         "color": {
+          "type": "string",
+          "description": "theme colour key or CSS colour/gradient"
+         },
+         "weight": {
+          "type": "number"
+         }
+        }
+       }
+      },
+      "font": {
+       "type": "string"
+      },
+      "size": {
+       "type": "number"
+      },
+      "weight": {
+       "type": "number"
+      },
+      "color": {
+       "type": "string",
+       "description": "theme colour key or CSS colour/gradient"
+      },
+      "align": {
+       "enum": [
+        "left",
+        "center",
+        "right"
+       ]
+      },
+      "letterSpacing": {
+       "type": "number"
+      },
+      "lineHeight": {
+       "type": "number"
+      },
+      "uppercase": {
+       "type": "boolean"
+      },
+      "chars": {
+       "type": "number"
+      },
+      "caret": {
+       "type": "string",
+       "description": "theme colour key or CSS colour/gradient"
+      },
+      "asset": {
+       "type": "string"
+      },
+      "src": {
+       "type": "string"
+      },
+      "shape": {
+       "enum": [
+        "rect",
+        "ellipse"
+       ]
+      },
+      "fill": {
+       "type": "string",
+       "description": "theme colour key or CSS colour/gradient"
+      },
+      "stroke": {
+       "type": "string",
+       "description": "theme colour key or CSS colour/gradient"
+      },
+      "strokeWidth": {
+       "type": "number"
+      },
+      "radius": {
+       "type": "number"
+      },
+      "dash": {
+       "type": "array",
+       "items": {
+        "type": "number"
+       },
+       "minItems": 2,
+       "maxItems": 2
+      },
+      "shadow": {
+       "type": "string"
+      },
+      "d": {
+       "type": "string"
+      },
+      "cap": {
+       "enum": [
+        "round",
+        "butt",
+        "square"
+       ]
+      },
+      "arrow": {
+       "type": "boolean"
+      },
+      "draw": {
+       "type": "number",
+       "minimum": 0,
+       "maximum": 1
+      },
+      "clip": {
+       "type": "boolean"
+      }
+     }
+    }
+   }
+  },
+  "animation": {
+   "type": "object",
+   "required": [
+    "id",
+    "target"
+   ],
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "target": {
+     "type": "string"
+    },
+    "preset": {
+     "enum": [
+      "fade-in",
+      "fade-out",
+      "pop-in",
+      "slide-in",
+      "slide-out",
+      "move-to",
+      "draw-on",
+      "draw-off",
+      "type-on",
+      "words-in",
+      "words-out",
+      "swing",
+      "stamp",
+      "pulse",
+      "bump",
+      "shatter",
+      "flow",
+      "drift",
+      "spin",
+      "wobble",
+      "shake"
+     ]
+    },
+    "start": {
+     "type": "number"
+    },
+    "duration": {
+     "type": "number"
+    },
+    "ease": {
+     "type": "string"
+    },
+    "params": {
+     "type": "object"
+    },
+    "tracks": {
+     "type": "object",
+     "propertyNames": {
+      "enum": [
+       "x",
+       "y",
+       "rotation",
+       "scale",
+       "scaleX",
+       "scaleY",
+       "rotateY",
+       "opacity",
+       "draw",
+       "chars",
+       "blur"
+      ]
+     },
+     "additionalProperties": {
+      "type": "array",
+      "items": {
+       "type": "array",
+       "minItems": 2,
+       "maxItems": 3,
+       "prefixItems": [
+        {
+         "type": "number"
+        },
+        {
+         "type": "number"
+        },
+        {
+         "type": "string"
+        }
+       ],
+       "items": false
+      }
+     }
+    }
+   },
+   "anyOf": [
+    {
+     "required": [
+      "preset"
+     ]
+    },
+    {
+     "required": [
+      "tracks"
+     ]
+    }
+   ]
+  }
+ }
+}

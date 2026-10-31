@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>boothMotion player</title>
+<style>html,body{margin:0;height:100%;background:#000;overflow:hidden}</style>
+</head>
+<body>
+<div id="boothmotion-root"></div>
+<script src="gsap.min.js"></script>
+<script src="player.js"></script>
+<script>
+  // Boot: ?scene=<url> or ../scene.json. A host (Booth) may instead call boothMotion.load(sceneObject, { baseURL }).
+  (function () {
+    var q = new URLSearchParams(location.search);
+    if (q.get('host') === '1') return; // host will call load()
+    var src = q.get('scene') || '../scene.json';
+    boothMotion.load(src, { baseURL: q.get('base') || src.replace(/[^/]*$/, '') }).then(function () {
+      var t = parseFloat(q.get('t')); if (!isNaN(t)) boothMotion.seek(t);
+      if (q.get('autoplay') === '1') boothMotion.play();
+    }).catch(function (e) { console.warn('boothMotion: waiting for host load()', e && e.message); });
+  })();
+</script>
+</body>
+</html>
