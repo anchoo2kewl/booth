@@ -3,7 +3,7 @@
 ## State
 - Four modes on one shared core: **Booth** (voice any video with timed lines), **Stage** (record screen/camera/mic/system audio with the cursor kept separate; auto-polish), **Cutting Room** (multi-track editing, annotations, transitions), **Board** (motion documents). Shared finishing: captions, edit by transcript, leveler/fades/ducked music, export sheet (H.264/HEVC/ProRes/GIF/audio). See `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/RECORDING_FORMAT.md`.
 - Build: `scripts/build.sh release`; install: `scripts/bundle.sh` (signs with the Apple Development identity so privacy grants persist).
-- Headless suites (all pass at HEAD): `selftest <project> <dir>` (run on a copy: `BOOTH_PROJECTS_DIR=…`), `events-test`, `make-test-recording <dir>` + `stage-check <boothrec> <dir>`, `cut-test <dir>`, `finish-test <dir>`, `save-merge-test`, `music-test <dir> [projects] [project]`, `board-test <dir>` (~16 min), `motion-test <bundle> <dir>`, `motion-manim-test <dir>`. Iterate with `scripts/build.sh dev`.
+- Headless suites (all pass at HEAD): `selftest <project> <dir>` (run on a copy: `BOOTH_PROJECTS_DIR=…`), `events-test`, `make-test-recording <dir>` + `stage-check <boothrec> <dir>`, `cut-test <dir>`, `finish-test <dir>`, `save-merge-test`, `music-test <dir> [projects] [project]`, `board-test <dir>` (~16 min), `motion-test <bundle> <dir>`, `motion-manim-test <dir>`, `board-edit-test <dir>`. Iterate with `scripts/build.sh dev`.
 - Research notes on the two reference apps (via REA, `~/exp/third_party/rea`; run with `fnm exec --using=24 npx -y rea-agents@latest`) are in `research/`, git-ignored. Never ship their names, code or assets.
 - Toolchain quirks: SwiftPM broken on CLT 27 (use swiftc via build.sh); no `@State`/`@Observable` macros (use `LocalState`/`@StateObject`); `cp`/`rm` are interactive aliases (use `command cp -f`, `command rm -f`).
 - A backup of the projects folder from before the core migration is in `~/Music/Booth/Projects-backup-*`.
@@ -18,6 +18,34 @@
 3. ciso-ep1 script: the user is reading the third rewrite (natural-speech version); save to the .md when approved, then do episodes 2–8 in the same style.
 4. Later items in docs/ROADMAP.md. Publishing to GitHub needs the user's go-ahead.
 
+## Done 2026-10-31: Board editor made direct, and the MCP can do all of it
+- **Canvas**: click/⇧-click select, drag move (live), resize handles (sprites keep aspect, ⇧ frees; text sides = wrap
+  width, corners = font size), rotate handle (⇧ snaps 15°), hover outline, double-click/Return edits text, code or TeX
+  in place, arrows nudge (⇧ ×10), ⌫, ⌘D, ⌘C/⌘X/⌘V, ⌘G/⇧⌘G, `[` `]` (⌘ = front/back), K keys, Esc. Locked
+  elements are skipped.
+- **Auto-key** toggle (red dot on the canvas and transport). A prop that already has keys is always keyed at the
+  playhead (a base change under keys wouldn't show).
+- **Timeline**: ruler scrub; rows for Lines (beats), Camera (shots) and elements (groups/keyed props expand,
+  "Animated only" filter, eye/lock per row); drag/stretch preset bars, shots and beats (snap to playhead); drag,
+  click, delete keys; zoom slider, pinch, ⌘/⌥-scroll; pan by sideways scroll.
+- **Camera**: click a shot (timeline or inspector) to edit start/length/move/easing/target cx·cy·zoom·roll·tilts;
+  Set Shot to Current View, Frame Selection; **Free View** (whole world, scene camera drawn as an orange frame to
+  drag/scale → the shot's target, or the camera start with no shots). Done with an injected editor script over API
+  v1 (`MotionPlayer.editorJS`); player.js is unchanged.
+- **Library** (⇧⌘L): basics, scene assets, go-draw thumbnails; inserts at the middle of the view with an entrance
+  (FadeIn default) at the playhead; "On screen" toggle.
+- **Inspector**: grouped sections, keys list + selected key (time/value/easing), presets with easing, layers with
+  show/lock/order, scene length.
+- **Ops** (`Core/MotionEdits.swift`): move, resize, set/move/resize `at` (auto-key), edit_key, unkey, edit_anim, ease,
+  z, lock, hide, duplicate, group, ungroup, unbeat, camera; add `enter`. MCP `motion` gained `detail{id}`; outline
+  shows locked/hidden. MCP `app` gained `board{select, shot, seek, play, zoom, view, auto_key, library}` (replies with
+  the editor's state) and `board_reload` (sent after every `motion ops`, so the open editor updates at once); UI
+  saves (0.4 s) are what `outline` reads; unsaved UI ops are replayed over outside edits instead of overwriting them.
+- Checked: `board-edit-test` (all ops, live-edit rule, hit lists, Free View, MCP ops/outline/detail/undo/redo),
+  motion-manim-test, save-merge-test, board-test, motion-test (see Notes). The GUI was driven over the control socket
+  in a dev build on a scratch copy (Free View, shot select, auto-key, zoom, outside edits shown live); mouse
+  dragging itself hasn't been clicked through by a person yet.
+
 ## Done 2026-10-30 (night)
 - Merged **music** and **Board** (motion documents, project list in every mode, rename). The `motion` MCP tool is finished (outline, batched ops incl. go-draw sprite ops and `morph`, one `undo` step per call, refresh, attach, render); `look` shows Board scenes live.
 - **go-draw sprites**: Board editor "New Sprite in go-draw…" and "Import/Refresh from go-draw"; sprites keep {drawing id, revision} and refresh when the drawing changes. Token in `~/Library/Application Support/Booth/godraw.json` (0600). go-draw (`~/play/go-draw`, pushed, deployed) gained rect `cornerRadius` and filled `polygon`/`path` elements; existing drawings verified live.
@@ -26,5 +54,11 @@
 - Fixed on the way: Diagram links from diamonds/ellipses; StageRenderer traps in checked builds; editor no longer rewrites scene.json on close; short names in the window title and Cutting Room menu.
 
 ## Notes
+- `motion-test` on today's ciso-ep1 bundle (both the agent-risk-motion copy and the project's) fails one check, "live
+  setProps edit changes the frame" (mean diff 0.00), with the build from before these changes too: the first text
+  (agent-label) and shape (scrim-top) it edits don't visibly change the frame at its probe time. Every other check
+  passes. Worth making the test pick a visible element.
+- `board_debug{window: path.png}` writes the window's SwiftUI chrome (WebKit areas come out empty; `snapshot` has the
+  picture). Screen captures from a terminal are black without Screen Recording permission.
 - Motion renders run ~3–5 frames/s at 1080p for scenes with camera motion blur (ep1: ~25 min). The editor preview can't be screenshotted from a terminal without Screen Recording permission (WebKit layers come out black); `app` action `board_debug` with `snapshot` writes what the player shows.
 - Booth bundles keep their own player until an edit needs features 2 (then Booth's is copied in).

@@ -65,6 +65,8 @@ around the drawing inside the file (go-draw exports add 20 px), which the player
              "rotation": 0, "scale": 1, "opacity": 1, "z": 10, "asset": "agentCore" } }
 ```
 
+- `locked` (bool, editor only): the editor won't select it on the canvas or move it; players ignore it. Hiding is
+  `props.visible: false`.
 - `layer`: `"world"` (moved by the camera) or `"screen"` (fixed overlay, e.g. headlines and footnotes).
   Children inherit their parent's layer.
 - `parent`: the id of a `group` (or any element). Child `x`/`y` are relative to the parent's origin. The parent's

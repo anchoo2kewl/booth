@@ -287,8 +287,14 @@ undoable step (`CuttingRoomModel.cutTranscript` / Stage's `applyCuts`, both thro
   calls seek, setProps, getElementRect and elementAt; `MotionRender` snapshots frames into PNGs, contact sheets and
   H.264 movies offscreen.
 - **Editing.** `MotionDocument` holds scene.json as plain JSON (nothing a newer player understands is lost) and edits
-  it with small ops (`set`, `add`, `remove`, `animate`, `key`, `unanimate`, `morph`, `shot`, `unshot`, `beat`,
-  `canvas`, `theme`, `meta`), all or nothing. The editor, the MCP tool and the CLI all use the same ops.
+  it with small ops, all or nothing: `set`, `add` (optional `enter` preset at `at`), `remove`, `animate`, `key`,
+  `unanimate`, `morph`, `shot`, `unshot`, `beat`, `canvas`, `theme`, `meta`, `camera` (`MotionDocument.swift`), and
+  `move`, `resize`, `edit_key`, `unkey`, `edit_anim`, `ease`, `z`, `lock`, `hide`, `duplicate`, `group`, `ungroup`,
+  `unbeat` (`MotionEdits.swift`). `set`/`move`/`resize` with `at` are auto-key: once the element has a key at or
+  before that time, keyable props become keys there (a prop keyed for the first time holds its old value from the
+  first key), and a resize becomes a scale key. `valueAt` reads keys back with GSAP's eases. A shot given a target
+  (`to.cx/cy/zoom`) drops its element framing, and the other way round. The editor, the MCP tool and the CLI all
+  use the same ops; `board-edit-test` checks every one, through the MCP too (outline, detail, undo/redo).
 - **Projects.** `documents["board"]` (`BoardDocument`) points at `motion/<name>.boothmotion` in the project. Its
   render (`motion/render.mp4`) is the project's picture, re-rendered when scene.json's hash changes; with `keepVideo`
   (a document attached to a project that has its own video) the project's video stays the picture and Board's export
@@ -307,10 +313,20 @@ undoable step (`CuttingRoomModel.cutTranscript` / Stage's `applyCuts`, both thro
   moved tokens glide), fades and shrinks the removed and grows the added; TeX's skeleton (bars, roots) crossfades.
   Code focus is a box between line ranges with the rest dimmed. Graphs sample `fn` over the axes' range and morph
   by interpolating y; paths morph by resampling both outlines to 160 points (closed ones rotated to match).
-- **Board mode** (`Board/BoardEditor.swift`): the player live, click to select, drag to move, inspector, presets and
-  keyframes, camera shots, beats from lines, sprites, code/math/graph and Morph at Playhead, undo; it reloads when
-  scene.json changes on disk (MCP edits).
-- **MCP** (`MCP/MotionTool.swift`): `motion` (outline, ops incl. sprite ops, refresh, render, attach, open, new,
+- **Board mode** (`Board/BoardEditor.swift` model; `BoardCanvas`, `BoardTimeline`, `BoardInspector`, `BoardLibrary`):
+  the player live. Canvas: click (⇧ adds), drag, resize and rotate handles, hover outline, double-click or Return
+  edits text in place, arrows nudge (⇧ ×10), ⌫, ⌘D, ⌘C/⌘X/⌘V, ⌘G/⇧⌘G, `[` `]` order, K keys, Esc; locked
+  elements are skipped. Auto-key (red dot) writes keys at the playhead; a prop that already has keys is always keyed.
+  Free View shows the whole world through the editor's own camera (`MotionPlayer.editorJS`, installed beside any
+  player through API v1's `onTime`) with the scene camera's frame to drag or scale, which sets the edited shot's
+  target. Timeline: ruler, Lines (beats), Camera (shots) and element rows (groups and keyed props open), with
+  draggable/stretchable bars and keys; zoom by slider, pinch or ⌘-scroll, pan sideways. Inspector: grouped
+  sections, keys and presets with easing, the selected shot's framing, Set Shot to Current View, Frame Selection,
+  layers with show/lock/order. Library (⇧⌘L): basics, the scene's assets and go-draw drawings with thumbnails,
+  added at the middle of the view with an entrance (FadeIn by default) at the playhead. Every change is an op,
+  pushed live with setProps when only props changed, else the scene reloads. Edits on disk (MCP, CLI) come in
+  live (a 1 s check, or `board_reload` from the MCP right away); unsaved editor ops are replayed over them.
+- **MCP** (`MCP/MotionTool.swift`): `motion` (outline, detail, ops incl. sprite ops, refresh, render, attach, open, new,
   redirect, diagrams); every ops call is one step for `undo` (`EditHistory` keeps `.scene.json` snapshots beside
   project ones); `look` on a Board project renders the scene live in a helper process (WebKit needs a run loop).
 
@@ -366,7 +382,8 @@ Modes get the shared `AppState`, which holds:
 
 **Live control.** The app listens on a Unix domain socket, `~/Library/Application Support/Booth/control.sock`
 (owner-only). A client writes one JSON line (`{"action": …}`) and reads one JSON line back. `ControlActions` runs each
-request on the main actor: status, open_project, set_mode, play, pause, seek (the visible mode's own player, through
+request on the main actor: status, open_project, set_mode, play, pause, seek, board (the Board editor's selection,
+shot, playhead, view, auto-key, timeline zoom, library; it opens the project in Board), board_reload, board_debug (the visible mode's own player, through
 `Playheads`), select_line, open_teleprompter, record_start/pause/marker/stop. Recording requests report missing
 permissions instead of raising system prompts. `app` in the MCP starts the app (`open -g`) if the socket isn't there.
 Sockets ignore SIGPIPE, and a bare connect (the liveness probe) gets no reply.
@@ -431,7 +448,9 @@ Run `scripts/build.sh release`, then:
   go-draw and back, auto-direction (a shot per line, every target framed, varied moves), a Board project rendered at
   60 fps with the scene's length, the generic motion checks, an edit marking the picture stale, a re-render, and a
   1080p60 export. **`Booth motion-test <bundle> <out-dir>`** checks any bundle (determinism, live and saved edits,
-  render length); **`Booth motion-manim-test <out-dir>`** checks features 2 on a demo scene (Write on text, code and
+  render length); **`Booth board-edit-test <out-dir>`** checks every editing op (and the
+  editor's live-edit rule, hit lists and Free View) and the same ops through `Booth mcp` with outline, detail and
+  undo/redo; **`Booth motion-manim-test <out-dir>`** checks features 2 on a demo scene (Write on text, code and
   TeX, focus, code/TeX/graph/path morphs, Create, trace, Indicate, Circumscribe, determinism mid-morph, a live edit
   of a morphing element) and writes PNGs to look at.
 - **`Booth music-test <out-dir> [projects-dir] [project]`** checks music: generator determinism, exact lengths,
