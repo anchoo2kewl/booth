@@ -20,12 +20,15 @@ extension MCPServer {
         morph{id,to,start,duration}. Camera: shot{shot:{id,start,duration,move,ease,to:{cx,cy,zoom,roll,tiltX,tiltY}|frame:{ids,padding}}} \
         unshot{id}. beat{beat:{id,start,finish,line,vo}} unbeat{id} canvas|theme|meta{props}. Sprites: \
         sprite_from_drawing{drawing,id,x,y,w,h,layer,start} sprite_create{spec:{elements|nodes},title,id,x,y,w,start}. \
+        Kits (shared looks and components, see action kits): use_kit{kit} insert{kit,component,at:[x,y],t,params,id,layer,parent,enter} \
+        asset{id,asset}. \
         (types text shape path sprite group code{code,lang} math{tex} axes{w,h,xRange,yRange} graph{fn,parent:axes}; presets Write Create \
         FadeIn Transform{to} Indicate Circumscribe focus{lines} trace pop-in draw-on … see docs/MOTION.md; keyable x y rotation scale \
         scaleX scaleY rotateY opacity draw blur dotT) | refresh (re-export changed go-draw sprites) | render (picture, background) | \
-        attach{bundle,picture?,lines?} (keeps its video unless picture) | adopt{picture=true,lines?} (render becomes the picture; beats become the lines) | open{bundle,title} | new{diagram|spec,lines,title} | redirect | diagrams. \
+        attach{bundle,picture?,beats_as_lines?} (keeps its video unless picture) | adopt{picture=true,beats_as_lines?} (render becomes the picture; beats become the lines) | kits (list kits and their components) | \
+        save_component{kit,element,id,name,params:{name:text},animations=true,extends} (save a film's element into a kit) | open{bundle,title} | new{diagram|spec,lines,title} | redirect | diagrams. \
         Editor state (selection, playhead, camera view, auto-key, timeline zoom): app action board.
-        """, ["action": S, "project": S, "ops": A, "id": S, "diagram": S, "spec": O, "lines": A, "title": S, "bundle": S], required: ["action"])
+        """, ["action": S, "project": S, "ops": A, "id": S, "diagram": S, "spec": O, "lines": A, "title": S, "bundle": S, "kit": S, "element": S, "name": S, "params": O, "picture": B, "beats_as_lines": B, "animations": B, "extends": A], required: ["action"])
 
     static func motion(_ a: [String: Any]) throws -> Reply {
         let action = a["action"] as? String ?? ""
@@ -60,6 +63,9 @@ extension MCPServer {
                 return (r.ops, r.notes, doc)
             }
             d = expanded
+            let kit = try MotionKit.expand(plain, doc: &d)
+            plain = kit.ops
+            notes += kit.notes
             let log = try d.apply(plain)
             if MotionDocument.needsV2(plain), try d.upgradePlayer() { notes.append("player updated (features 2)") }
             try d.save()
@@ -88,12 +94,24 @@ extension MCPServer {
         case "attach":
             guard let b = a["bundle"] as? String else { throw ToolError(message: "bundle path required") }
             let p = try ProjectStore.find(a["project"] as? String ?? "latest")
-            let flags = (a["picture"] as? Bool == true ? ["--picture"] : []) + (a["lines"] as? Bool == true ? ["--lines"] : [])
+            let flags = (a["picture"] as? Bool == true ? ["--picture"] : []) + (a["beats_as_lines"] as? Bool == true ? ["--lines"] : [])
             return .text(try runBooth(["board", "attach", p.id, (b as NSString).expandingTildeInPath] + flags, timeout: 3600).trimmingCharacters(in: .whitespacesAndNewlines))
         case "adopt":
             let p = try project()
-            let flags = (a["picture"] as? Bool ?? true ? ["--picture"] : []) + (a["lines"] as? Bool == true ? ["--lines"] : [])
+            let flags = (a["picture"] as? Bool ?? true ? ["--picture"] : []) + (a["beats_as_lines"] as? Bool == true ? ["--lines"] : [])
             return .text(try runBooth(["board", "adopt", p.id] + flags, timeout: 3600).trimmingCharacters(in: .whitespacesAndNewlines))
+        case "kits":
+            return .text(MotionKit.summary())
+        case "save_component":
+            // save an element of this film (and what's inside it) into a kit as a component
+            let p = try project()
+            guard let kid = a["kit"] as? String, let eid = a["element"] as? String else { throw ToolError(message: "save_component needs kit and element (and id, name, params?)") }
+            var k = try MotionKit.create(kid, extends: a["extends"] as? [String] ?? [])
+            let cid = a["id"] as? String ?? eid
+            try k.saveComponent(cid, name: a["name"] as? String, from: try MotionDocument.load(try bundle(p)), element: eid,
+                                params: a["params"] as? [String: String] ?? [:], animations: a["animations"] as? Bool ?? true,
+                                description: a["description"] as? String)
+            return .text("saved \(kid)/\(cid)")
         case "redirect":
             let p = try project()
             try BoardProject.redirect(p)
@@ -124,7 +142,7 @@ extension MCPServer {
             if let t = a["title"] as? String { args.append(t) }
             return .text(try runBooth(args, timeout: 1800).trimmingCharacters(in: .whitespacesAndNewlines))
         default:
-            throw ToolError(message: "action: outline | detail | ops | refresh | render | attach | adopt | open | new | redirect | diagrams")
+            throw ToolError(message: "action: outline | detail | ops | refresh | render | attach | adopt | kits | save_component | open | new | redirect | diagrams")
         }
     }
 

@@ -59,6 +59,9 @@ final class BoardEditorModel: ObservableObject {
     @Published var animatedOnly = true
     @Published var editingText: String?
     @Published var showLibrary = false
+    @Published var showSaveToKit = false
+    /// Bumped when a kit changes, so the library re-reads kits.
+    @Published var kitsVersion = 0
     @Published var enterPreset = "FadeIn"
     @Published var onScreen = false
     @Published var rendering: Double?
@@ -704,6 +707,40 @@ final class BoardEditorModel: ObservableObject {
         Task { await select(id) }
     }
 
+    // MARK: Kits
+
+    /// Put a kit component at the middle of the view, at the playhead (its own animations, or the chosen entrance).
+    func insertComponent(kit: String, component: String) {
+        guard var d = doc else { return }
+        let ip = insertPoint
+        var op: [String: Any] = ["op": "insert", "kit": kit, "component": component, "at": [(ip.x * 10).rounded() / 10, (ip.y * 10).rounded() / 10], "t": t2]
+        if let l = ip.layer { op["layer"] = l }
+        if enterPreset != "none" { op["enter"] = enterPreset }
+        do {
+            let x = try MotionKit.expand([op], doc: &d)
+            let root = (x.ops.first { $0["op"] as? String == "add" }?["element"] as? [String: Any])?["id"] as? String
+            edit(x.ops, name: "Insert \(component)")
+            if let root { Task { await select(root) } }
+        } catch { state.message = error.localizedDescription }
+    }
+
+    /// Give the film a kit's look (theme, fonts, background, camera defaults).
+    func useKit(_ kit: String) {
+        guard var d = doc else { return }
+        do { edit(try MotionKit.expand([["op": "use_kit", "kit": kit]], doc: &d).ops, name: "Use Kit") } catch { state.message = error.localizedDescription }
+    }
+
+    /// Save the selection (with what's inside it and its animations) into a kit as a component.
+    func saveSelectionToKit(kit: String, id: String, name: String, keepAnimations: Bool) {
+        guard let d = doc, let sel = selection else { return }
+        do {
+            var k = try MotionKit.create(kit, extends: kit == "house" ? [] : ["house"])
+            try k.saveComponent(id, name: name, from: d, element: sel, animations: keepAnimations)
+            state.message = "Saved \(name) to \(k.name)"
+            kitsVersion += 1
+        } catch { state.message = error.localizedDescription }
+    }
+
     func addText() {
         insert("text", base: "text", props: ["w": 900, "text": "New headline", "font": "sans", "size": 64, "weight": 700, "color": "ink", "align": "center"],
                size: CGSize(width: 900, height: 80), name: "Add Text")
@@ -1249,6 +1286,7 @@ struct BoardEditorHost: View {
             BoardInspector(model: model).frame(minWidth: 250, idealWidth: 320, maxWidth: 460)
         }
         .sheet(isPresented: $model.showLibrary) { BoardLibrary(model: model) }
+        .sheet(isPresented: $model.showSaveToKit) { SaveToKitSheet(model: model) }
         .onDisappear { model.close() }
     }
 }

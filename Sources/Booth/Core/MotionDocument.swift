@@ -15,6 +15,8 @@ import Foundation
 ///     {"op": "beat", "beat": {"id": "b2", "start": 5, "finish": 11.8, "line": 2, "vo": "…"}}
 ///     {"op": "canvas", "props": {"duration": 74}}
 ///     {"op": "theme", "props": {"colors": {"accent": "#2E7D5B"}}}
+///     {"op": "asset", "id": "inkSticky", "asset": {"type": "svg", "src": "assets/…", "width": 272, "height": 251}}
+///     (kits: "use_kit" and "insert" are expanded into these first, see MotionKit)
 struct MotionDocument {
     enum MotionError: LocalizedError {
         case bad(String), notFound(String)
@@ -237,6 +239,13 @@ struct MotionDocument {
             list.sort { (Self.num($0["start"]) ?? 0) < (Self.num($1["start"]) ?? 0) }
             scene["beats"] = list
             return "beat \(id)"
+        case "asset":
+            // a sprite or image the scene can use: {"op": "asset", "id": "inkSticky", "asset": {type, src, width, height}} (null removes)
+            guard let id = op["id"] as? String else { throw MotionError.bad("asset needs id") }
+            var list = scene["assets"] as? [String: Any] ?? [:]
+            if let a = op["asset"] as? [String: Any] { list[id] = a } else { list[id] = nil }
+            scene["assets"] = list
+            return "asset \(id)"
         case "canvas", "theme", "meta", "camera":
             guard let props = op["props"] as? [String: Any] else { throw MotionError.bad("\(kind) needs props") }
             scene[kind] = Self.merge(scene[kind] as? [String: Any] ?? [:], props)

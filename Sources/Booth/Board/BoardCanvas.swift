@@ -50,6 +50,7 @@ struct BoardToolbar: View {
                 Button { model.duplicate() } label: { Image(systemName: "plus.square.on.square") }.help("Duplicate (⌘D)")
                 Button { model.group() } label: { Image(systemName: "square.on.square.squareshape.controlhandles") }.help("Group (⌘G)")
                 Button { model.deleteSelection() } label: { Image(systemName: "trash") }.help("Delete (⌫)")
+                Button { model.showSaveToKit = true } label: { Image(systemName: "tray.and.arrow.down") }.help("Save to Kit: keep the selection as a component for other films")
             }
             .disabled(model.selection == nil)
             if let url = model.project.flatMap(BoardProject.document)?.source?.editURL {

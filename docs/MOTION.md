@@ -147,6 +147,12 @@ A player says what it supports in `boothMotion.features` (absent = 1; 3 adds the
 and `lite`). Booth gives a bundle its own newer player when an edit first uses a features-2 element or preset, and
 when the Board editor opens a bundle whose player is older than Booth's; the API stays version 1.
 
+## Kits
+
+Shared looks and components across films (`use_kit`, `insert`, saving a film's element into a kit): see
+`docs/KITS.md`. A text with `w` wraps at it (features 3; `wrap: false` keeps one line per `\n`). The `asset` op
+adds or removes a scene asset: `{"op": "asset", "id": "inkSticky", "asset": {type, src, width, height}}`.
+
 ## Camera
 
 The camera looks at the world layer. State: `cx, cy` (world point at screen centre), `zoom`, `roll`,

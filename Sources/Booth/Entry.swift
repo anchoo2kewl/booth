@@ -26,6 +26,8 @@ enum Entry {
             exit(0)
         } else if let cmd = args.first, MotionCLI.run(cmd, Array(args.dropFirst())) {
             exit(0)
+        } else if let cmd = args.first, KitCLI.run(cmd, Array(args.dropFirst())) {
+            exit(0)
         } else if let cmd = args.first, BoardCLI.run(cmd, Array(args.dropFirst())) {
             exit(0)
         } else if let cmd = args.first, CuttingRoomCLI.run(cmd, Array(args.dropFirst())) {

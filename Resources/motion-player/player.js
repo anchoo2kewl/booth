@@ -165,6 +165,8 @@
     if (def.type === 'text') {
       Object.assign(node.style, { fontFamily: font(p.font), fontSize: (p.size || 24) + 'px', fontWeight: p.weight || 400, color: color(p.color || '#000'), letterSpacing: (p.letterSpacing || 0) + 'em', lineHeight: p.lineHeight ? p.lineHeight + 'px' : 'normal', textTransform: p.uppercase ? 'uppercase' : 'none', textAlign: p.align || 'left' });
       if (!w) node.style.width = '';
+      // features 3: a text with a width wraps at it (wrap: false keeps one line per "\n")
+      node.style.whiteSpace = w && p.wrap !== false ? 'pre-wrap' : '';
     } else if (def.type === 'shape') {
       const s = rec.inner;
       Object.assign(s.style, { width: w + 'px', height: hh + 'px', background: color(p.fill || 'transparent'), borderRadius: p.shape === 'ellipse' ? '50%' : (p.radius || 0) + 'px', boxShadow: shadow(p.shadow) || 'none', boxSizing: 'border-box' });

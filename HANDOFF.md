@@ -18,6 +18,18 @@
 3. ciso-ep1 script: the user is reading the third rewrite (natural-speech version); save to the .md when approved, then do episodes 2–8 in the same style.
 4. Later items in docs/ROADMAP.md. Publishing to GitHub needs the user's go-ahead.
 
+## Done 2026-10-31 (late): kits
+- **Kits** (`Core/MotionKit.swift`, `docs/KITS.md`): shared looks and components across films, kits extend kits.
+  Ops `use_kit` / `insert` expand into plain ops (+ new `asset` op); saving a film's element into a kit copies its
+  sprites/fonts. Editor: Library lists kit components and has Use Kit; toolbar tray button = Save to Kit. MCP
+  `motion`: `kits`, `save_component`, ops `use_kit`/`insert`. CLI `Booth kit list|new|save|use|insert|test`.
+  `kit test` all pass. Text with `w` now wraps (player).
+- Kits live in `~/exp/video-kits` (local git, linked as `~/Music/Booth/Kits`): **house** (the user's style, any
+  project) and **ai-agent-lens** (series, extends house; rebuilt from ep1 with `make.mjs`). The ep1 builder now takes
+  its theme from the kits (`agent-risk-motion/tools/kit.mjs`).
+- ciso-ep1 VO lines rewritten (plain, a little witty, matched to the picture; `agent-risk-motion/v2/lines.json`),
+  motion re-anchored to the new words; attached with `board attach … --picture --lines`.
+
 ## Done 2026-10-31 (afternoon): fit, playback speed, ciso-ep1 third cut
 - **Fit**: the Board toolbar falls back to icons when the window is narrow and the canvas/inspector minimums came
   down, so the window no longer outgrows the screen and pushes the sidebar off its left edge (the user's screenshot).

@@ -41,6 +41,29 @@ struct BoardLibrary: View {
         }
     }
 
+    /// Kits, the film's own first (those it uses), then the rest.
+    private var kits: [MotionKit] {
+        _ = model.kitsVersion
+        let used = (model.doc?.scene["meta"] as? [String: Any])?["kits"] as? [String] ?? []
+        return MotionKit.list().sorted { (used.contains($0.id) ? 0 : 1, $0.id) < (used.contains($1.id) ? 0 : 1, $1.id) }
+    }
+
+    static func symbol(_ c: [String: Any]) -> String {
+        switch ((c["elements"] as? [[String: Any]])?.first?["type"] as? String) ?? "" {
+        case "text": "textformat"
+        case "path": "scribble"
+        case "shape": "rectangle"
+        default: "square.on.square"
+        }
+    }
+
+    /// The first sprite a component draws, from its kit (or a kit it extends).
+    static func thumbnail(_ c: [String: Any], kit: MotionKit) -> NSImage? {
+        guard let key = (c["elements"] as? [[String: Any]] ?? []).compactMap({ ($0["props"] as? [String: Any])?["asset"] as? String }).first,
+              let (owner, a) = (try? kit.resolvedAssets())?[key], let src = a["src"] as? String else { return nil }
+        return NSImage(contentsOf: owner.url.appendingPathComponent(src))
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -51,6 +74,11 @@ struct BoardLibrary: View {
                 }
                 .frame(width: 200)
                 .help("How new things come in, at the playhead")
+                Menu("Use Kit") {
+                    ForEach(kits, id: \.id) { k in Button(k.name) { model.useKit(k.id) } }
+                }
+                .fixedSize()
+                .help("Give this film a kit's look: colours, type, background, grain and camera defaults")
                 Toggle("On screen", isOn: $model.onScreen).toggleStyle(.checkbox)
                     .help("Put new things on the screen layer (the camera doesn't move them) instead of in the world")
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -68,6 +96,17 @@ struct BoardLibrary: View {
                         tile("Code", system: "chevron.left.forwardslash.chevron.right") { model.addCode() }
                         tile("Math", system: "function") { model.addMath() }
                         tile("Graph", system: "chart.xyaxis.line") { model.addGraph() }
+                    }
+                    ForEach(kits, id: \.id) { k in
+                        section("\(k.name)  ·  kit") {
+                            ForEach(Array(k.components.enumerated()), id: \.offset) { _, c in
+                                let cid = c["id"] as? String ?? ""
+                                tile(c["name"] as? String ?? cid, system: Self.symbol(c), image: Self.thumbnail(c, kit: k)) {
+                                    model.insertComponent(kit: k.id, component: cid)
+                                }
+                                .help(c["description"] as? String ?? cid)
+                            }
+                        }
                     }
                     if !assets.isEmpty {
                         section("In this scene") {
@@ -133,5 +172,52 @@ struct BoardLibrary: View {
             }
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// Save the selection into a kit as a component.
+struct SaveToKitSheet: View {
+    @ObservedObject var model: BoardEditorModel
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var kit = LocalState("")
+    @StateObject private var newKit = LocalState("")
+    @StateObject private var name = LocalState("")
+    @StateObject private var anims = LocalState(false)
+
+    private var kitID: String {
+        let n = newKit.value.trimmingCharacters(in: .whitespaces)
+        return n.isEmpty ? kit.value : n.lowercased().replacingOccurrences(of: " ", with: "-")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Save to Kit").font(.title2.weight(.semibold))
+            Text("Keeps \(model.selection ?? "the selection") and everything inside it as a component other films can insert. Sprites and fonts it uses are copied into the kit.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Picker("Kit", selection: $kit.value) {
+                ForEach(MotionKit.list(), id: \.id) { Text($0.name).tag($0.id) }
+            }
+            TextField("…or a new kit", text: $newKit.value)
+            TextField("Component name", text: $name.value)
+            Toggle("Keep its animations (times become relative to its first one)", isOn: $anims.value).toggleStyle(.checkbox)
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save") {
+                    let n = name.value.trimmingCharacters(in: .whitespaces)
+                    model.saveSelectionToKit(kit: kitID, id: n.lowercased().replacingOccurrences(of: " ", with: "-"), name: n, keepAnimations: anims.value)
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(model.selection == nil || kitID.isEmpty || name.value.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .padding(18)
+        .frame(width: 420)
+        .onAppear {
+            let used = (model.doc?.scene["meta"] as? [String: Any])?["kits"] as? [String] ?? []
+            kit.value = used.last ?? MotionKit.list().first?.id ?? ""
+            name.value = model.selection.flatMap { model.doc?.element($0)?["name"] as? String } ?? model.selection ?? ""
+        }
     }
 }
