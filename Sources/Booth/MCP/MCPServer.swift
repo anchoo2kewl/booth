@@ -101,7 +101,7 @@ enum MCPServer {
              move{clip,to|by} trim{clip,edge,to} enable{clips,on} transition{clip,kind,duration} marker{at,label} \
              zoom{action:add|update|remove|auto,id,from,to,level,x,y} layout{from,to,layout} \
              annotate{action,id,kind:text|arrow|box|highlight|blur|pixelate|keystrokes|spotlight|magnifier,from,to,frame:[x,y,w,h],text,color,…} \
-             captions{source:transcript|script,style,burn,remove} music{file,volume_db,duck,duck_db,fade_in,fade_out,loop,remove} \
+             captions{source:transcript|script,style,burn,remove} music{file|generate{mood,tempo,seed,intensity,drums},bed_db,volume_db,dip_db,duck,duck_db,fade_in,fade_out,offset,loop,remove} \
              leveler{enabled,target_db} fade{in,out} loudness{lufs} look{preset,…fields} title{title}. dry_run checks only.
              """, ["project": P, "ops": A, "dry_run": B], required: ["ops"]),
         tool("undo", "Undo (redo:true redoes) the last edit calls; restores the exact project file.", ["project": P, "steps": I, "redo": B]),
@@ -111,6 +111,14 @@ enum MCPServer {
         tool("job", "Background job status; no id lists them.", ["id": S]),
         tool("send_to_booth", "Render the edit into a new Booth project with lines drafted from the speech (job).", ["project": P]),
         tool("find_music", "Audio files in ~/Music and the project (path, length).", ["query": S, "project": P]),
+        tool("music", """
+             Background music. action search{query,by?,n?} (free Openverse: CC0/PD; by:true adds credited CC BY) | library | \
+             generate{mood:calm|uplifting|tech|warm|pulse,tempo,key,minor,seed,intensity,drums} (made here, fitted to the project) | \
+             add{source:gen|path|openverse:<id>} | mix{bed (LU vs voice, -20),gain (fixed dB),duck,attack,release,dip,fade_in,fade_out,offset,loop} | \
+             report (voice/bed/ducking/masking) | preview{from,to} (m4a to listen) | credits | remove.
+             """, ["project": P, "action": S, "query": S, "by": B, "n": I, "mood": S, "tempo": N, "key": S, "minor": B, "seed": I,
+                    "intensity": N, "drums": B, "source": S, "bed": N, "gain": N, "duck": N, "attack": N, "release": N, "dip": N,
+                    "fade_in": N, "fade_out": N, "offset": N, "loop": B, "from": N, "to": N], required: ["action"]),
         tool("voice", "Booth takes. action transcribe (measure the read) | analyze | process (cleanup + mux; preset, settings {targetLUFS…}, output) | presets.",
              ["project": P, "action": S, "preset": S, "settings": O, "output": S, "which": S], required: ["action"]),
         tool("script_file", "Lines as a file. action save (linked .md) | export{path .md/.srt/.vtt/.txt} | list{dir}.",
@@ -210,6 +218,14 @@ enum MCPServer {
             return .text("job \(j.id) started (poll job)")
         case "find_music":
             return .text(findMusic(a["query"] as? String, project: try? project()))
+        case "music":
+            var args = a
+            let action = (a["action"] as? String) ?? ""
+            // Search and library don't need a project; the rest default to the latest one.
+            if args["project"] == nil, !["search", "library"].contains(action), let id = try? project().id {
+                args["project"] = id
+            }
+            return .text(MusicAPI.json(try MusicAPI.call(action, args)))
         case "voice":
             return .text(try voice(project(), a))
         case "script_file":
@@ -324,7 +340,11 @@ enum MCPServer {
         let s = FinishSettings.of(p)
         var fin = "finish: loudness \(f(p.outputLUFS ?? -14)) LUFS"
         if s.leveler.enabled { fin += " · leveler" }
-        if s.music.sourceID != nil { fin += " · music \(f(s.music.gainDb)) dB\(s.music.duck.enabled ? " ducked" : "")" }
+        if s.music.sourceID != nil {
+            fin += " · music\(s.music.generated.map { " (\($0.mood.rawValue))" } ?? "") "
+                + (s.music.autoBalance ? "\(f(s.music.bedDb)) LU under voice" : "\(f(s.music.gainDb)) dB") + (s.music.duck.enabled ? " ducked" : "")
+        }
+        if !p.credits.isEmpty { fin += " · \(p.credits.count) credit\(p.credits.count == 1 ? "" : "s")" }
         let caps = Captions.read(p.timeline).count
         if caps > 0 { fin += " · \(caps) captions\(s.export.burnCaptions ? " burned" : "")" }
         out.append(fin)

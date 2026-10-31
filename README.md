@@ -47,6 +47,20 @@ Columns are found by header, so order and extra columns don't matter; `#` and `R
 - **Fit** estimates each line's read time from the reference read for that line, scaled by syllables changed and by your measured pace.
 - **Processing chain:** optional DeepFilterNet enhancer, high-pass, denoise, gate, EQ, de-ess, compression, loudness normalisation (LUFS), and a lookahead limiter. Presets: SM57, Podcast, Broadcast, Clean only, Raw.
 
+## Background music
+
+Every mode's finishing panel has a **Music** section with three sources:
+
+- **Make**: Booth writes the music itself, so it's free to use anywhere. Pick a mood (calm, hopeful, focused tech, warm acoustic, minimal pulse), a tempo and an energy; **Another** rolls a new variation. The bed is exactly as long as the project and ends on the home chord.
+- **Library**: audio in `~/Music/Booth/Library` and any folders you add, with length, an estimated tempo and loudness.
+- **Search**: free tracks from [Openverse](https://openverse.org). By default only CC0 and public-domain tracks; turn on **Include CC BY** to also get tracks that need a credit. Downloads keep a `.license.json` beside them, the credit is stored with the project, and every export gets a `<name>.credits.txt` beside it. NC, ND and SA licences are never offered.
+
+How the generator works: a chord progression for the mood (one is picked per seed), voiced for smooth movement between chords, played by a few soft layers rendered offline at 48 kHz: a pad of detuned, band-limited saws through a low-pass that opens with the energy and a slow chorus; an electric piano or bell (two-operator FM) or a plucked string (Karplus–Strong); a sine bass; an arpeggio with a ping-pong echo; light kick and shaker for the moods that have them; a stereo reverb. Each layer fades in above its own energy threshold, and the energy follows a curve: a sparse intro, a swell into each section (taken from gaps between script lines), slightly less under speech, and a thinner ending. The master is set to −16 LUFS with true peaks under −1 dBTP. The same settings always give the same samples, and the file is cached in the project's `music/` folder.
+
+How it sits under the voice: **Balance against the voice** (on by default) measures the voice's loudness while it speaks and sets the music a fixed number of LU under it (−20 by default), so music sits the same way in every project however loud the take is. The music also gets a gentle dip around 3 kHz where speech is clearest, ducks under the voice (8 dB by default), and fades in and out. **Check the Mix** reports the voice, the bed, the music under speech and in the gaps, the margin between voice and music in the speech band (a warning under 12 dB), and true peak; **Listen** plays 15 s of the finished mix from the playhead. Exports are stereo: the voice in the centre, the music with its width.
+
+From the command line: `Booth music generate|analyze|search|get|library|add|mix|report|preview|credits|remove` (run `Booth music` for the arguments), and `Booth music-test <out-dir> [projects-dir] [project]` checks all of it.
+
 ## Build
 
 Requires macOS 15 on Apple silicon and the Command Line Tools.
@@ -76,7 +90,7 @@ The MCP server is built so an agent can record, understand, edit and finish a lo
 | `draft_script`, `lines`, `check_fit` | Voice-over beats with time windows and syllable budgets; lines (get, set all in one call, add, split, merge, retime, edit); only the lines that don't fit. |
 | `edit`, `undo` | Many ops in one all-or-nothing step: cuts, cut by transcript text, fillers, pauses, speed, freeze, zooms, layouts, annotations, transitions, captions, music, leveler, fades, loudness, look. Every call is undoable (history on disk). |
 | `render_preview`, `export`, `job`, `send_to_booth` | A quick low-res preview with a contact sheet; full exports and hand-offs to Booth as background jobs. |
-| `find_music` | Audio files in `~/Music` and the project. |
+| `music`, `find_music` | Background music: free search (Openverse, CC0/PD; CC BY with credit), the library, beds made in Booth fitted to the project, balance against the voice (LU under it), ducking, voice-band dip, a mix report (masking, levels) and a short listen. `find_music` lists audio files in `~/Music` and the project. The `edit` op `music{file \| generate{…}, bed_db, volume_db, …}` sets music as part of a bigger edit. |
 | `voice`, `script_file` | Booth takes (transcribe, analyze, process) and line files (save to `.md`, export `.srt`/`.vtt`/`.txt`, list scripts). |
 | `app` | Drives the running app over a local socket: status, open a project, switch mode, play, pause, seek, pick a line, open the teleprompter, start/pause/mark/stop recordings. |
 

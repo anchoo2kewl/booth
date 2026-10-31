@@ -152,18 +152,17 @@ extension ExportService {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("booth-export-\(UUID().uuidString).wav")
         defer { try? FileManager.default.removeItem(at: tmp) }
         if s.format != .gif {
-            var audio = try job.soundtrack.map { AudioIO.resample(try AudioIO.load($0), to: rate) }
+            let audio = try job.soundtrack.map { AudioIO.resample(try AudioIO.load($0), to: rate) }
                 ?? job.compositor.renderAudio(p, rate: rate)
-            if job.finishAudio { audio = try AudioFinishing.finish(audio, project: p) }
-            let n = Int(p.timeline.duration * rate)
-            var mono = audio.samples
-            if mono.count < n { mono += [Float](repeating: 0, count: n - mono.count) }
-            mono = Array(mono.prefix(max(n, 1)))
-            var st = [Float](repeating: 0, count: mono.count * 2)
-            for i in mono.indices { st[2 * i] = mono[i]; st[2 * i + 1] = mono[i] }
-            let w = try WavWriter(url: tmp, sampleRate: Int(rate), channels: 2, format: .float32)
-            try w.write(st)
-            try w.close()
+            // Finishing is stereo: the voice in the centre, music with its own width.
+            var mix = job.finishAudio ? try AudioFinishing.finishStereo(audio, project: p) : StereoBuffer(mono: audio)
+            let n = max(Int(p.timeline.duration * rate), 1)
+            if mix.count < n {
+                mix.left += [Float](repeating: 0, count: n - mix.count)
+                mix.right += [Float](repeating: 0, count: n - mix.right.count)
+            }
+            mix = StereoBuffer(left: Array(mix.left.prefix(n)), right: Array(mix.right.prefix(n)), sampleRate: rate)
+            try MusicIO.saveWAV(mix, to: tmp, format: .float32)
         }
         try Task.checkCancellation()
         progress?(0.05)
@@ -218,6 +217,12 @@ extension ExportService {
                 try Captions.vtt(job.captions, maxChars: maxChars).write(to: u, atomically: true, encoding: .utf8)
                 written.append(u)
             }
+        }
+        // 4. Credits (music under CC BY, say) beside it.
+        if job.finishAudio, let credits = MusicMix.creditsText(p) {
+            let u = url.deletingPathExtension().appendingPathExtension("credits.txt")
+            try credits.write(to: u, atomically: true, encoding: .utf8)
+            written.append(u)
         }
         progress?(1)
         return written

@@ -253,23 +253,34 @@ enum EditOps {
 
         case "music":
             if op["remove"] as? Bool == true { AudioFinishing.removeMusic(from: &p); return "music removed" }
-            if let file = op["file"] as? String {
+            if let gen = op["generate"] as? [String: Any] {
+                // A bed made here, fitted to the project (length, sections from the lines, speech).
+                var q = p
+                let spec = MusicMix.spec(for: q, base: MusicAPI.spec(gen, base: FinishSettings.of(q).music.generated ?? MusicSpec()))
+                try Blocking.run { try await MusicMix.useGenerated(spec, in: &q) }
+                p = q
+            } else if let file = op["file"] as? String {
                 let url = URL(fileURLWithPath: (file as NSString).expandingTildeInPath)
                 guard FileManager.default.fileExists(atPath: url.path) else { throw MCPError("No file \(file)") }
                 var q = p
-                try Blocking.run { try await AudioFinishing.setMusic(url, in: &q) }
+                // Keeps the track's credit when its licence needs one, and its tempo for bar-aligned loops.
+                try Blocking.run { try await MusicMix.use(url, in: &q) }
                 p = q
             }
             var s = FinishSettings.of(p)
-            guard s.music.sourceID != nil else { throw MCPError("file is required (find_music lists some)") }
-            if let v = num(op, "volume_db") { s.music.gainDb = v }
+            guard s.music.sourceID != nil else { throw MCPError("file or generate{mood,…} is required (music action:search finds free tracks)") }
+            if let v = num(op, "bed_db") { s.music.bedDb = v; s.music.autoBalance = true }
+            if let v = num(op, "volume_db") { s.music.gainDb = v; s.music.autoBalance = false }
+            if let v = num(op, "dip_db") { s.music.voiceDipDb = min(0, v) }
             if let v = op["loop"] as? Bool { s.music.loop = v }
             if let v = num(op, "fade_in") { s.music.fadeIn = v }
             if let v = num(op, "fade_out") { s.music.fadeOut = v }
+            if let v = num(op, "offset") { s.music.startOffset = max(0, v) }
             if let v = op["duck"] as? Bool { s.music.duck.enabled = v }
             if let v = num(op, "duck_db") { s.music.duck.depthDb = v; s.music.duck.enabled = true }
             FinishSettings.save(s, to: &p)
-            return "music \(f(s.music.gainDb)) dB\(s.music.duck.enabled ? ", ducks \(f(s.music.duck.depthDb)) dB under voice" : "")\(s.music.loop ? ", loops" : "")"
+            let level = s.music.autoBalance ? "\(f(s.music.bedDb)) LU under the voice" : "\(f(s.music.gainDb)) dB"
+            return "music\(s.music.generated.map { " (\($0.summary))" } ?? "") \(level)\(s.music.duck.enabled ? ", ducks \(f(s.music.duck.depthDb)) dB" : "")\(s.music.loop ? ", loops" : "")"
 
         case "leveler":
             var s = FinishSettings.of(p)

@@ -24,6 +24,8 @@ enum Entry {
             exit(0)
         } else if let cmd = args.first, CuttingRoomCLI.run(cmd, Array(args.dropFirst())) {
             exit(0)
+        } else if let cmd = args.first, MusicCLI.run(cmd, Array(args.dropFirst())) {
+            exit(0)
         } else if args.first == "render-cutting-room" {
             MainActor.assumeIsolated { CuttingRoomSnapshot.run(Array(args.dropFirst())) }
         } else if args.first == "render-prompter" {
