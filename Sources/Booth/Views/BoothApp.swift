@@ -81,6 +81,7 @@ extension BoothApp {
 /// The window's content: whichever mode is active, with the mode switcher in the toolbar.
 struct RootView: View {
     @EnvironmentObject var state: AppState
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         state.mode.makeView(state)
@@ -90,6 +91,7 @@ struct RootView: View {
             .sheet(isPresented: $state.showNewProject) { NewProjectSheet().environmentObject(state) }
             .sheet(isPresented: $state.showPasteLines) { PasteLinesSheet().environmentObject(state) }
             .overlay(alignment: .bottom) { StatusBar() }
+            .onChange(of: state.prompterRequests) { openWindow(id: "prompter") }
     }
 }
 
