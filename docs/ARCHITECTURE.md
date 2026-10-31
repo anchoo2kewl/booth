@@ -1,10 +1,13 @@
 # Booth architecture
 
-Booth is one app with three modes that share one project model:
+Booth is one app with four modes that share one project model:
 
 - **Booth** voices a video: a teleprompter over timed lines, full passes and punch-ins, fit checks, voice cleanup, export.
 - **Stage** records the screen, camera and mic, and polishes the result.
-- **Cutting Room** edits on a multi-track timeline (not built yet).
+- **Cutting Room** edits on a multi-track timeline.
+- **Board** makes the picture itself: a motion document (`.boothmotion`) edited in Booth and rendered into the project.
+
+The project list (by short name; Rename… changes the short name and title) is in the sidebar in every mode.
 
 A project can be opened in any mode: Stage creates it, Cutting Room edits it, Booth voices it. Same project, same timeline.
 
@@ -18,6 +21,8 @@ Sources/Booth/
   MCP/           `Booth mcp`: tools over the same projects
   Stage/         Stage mode
   CuttingRoom/   Cutting Room mode
+  Board/         Board mode: motion documents, go-draw diagrams and sprites
+Resources/motion-player/   the .boothmotion HTML player (player.js, GSAP, vendor/ Prism + KaTeX)
 ```
 
 ## Layers
@@ -270,6 +275,45 @@ for `ExportButton(make: { ExportModel(state:formats:makeJob:) })`, show `Caption
 and voice through `Handoff.sendToBooth`. Stage and Cutting Room show `TranscriptEditor` and apply its cuts as one
 undoable step (`CuttingRoomModel.cutTranscript` / Stage's `applyCuts`, both through `Timeline.rippleDelete`).
 
+### Board and motion documents (`Core/Motion*.swift`, `Core/GoDraw.swift`, `Core/Diagram*.swift`, `Board/`, `Resources/motion-player/`)
+
+- **Format.** A `.boothmotion` folder: `scene.json` (canvas, theme, assets, elements, animations, camera, beats), its
+  own copy of the player, sprites. `docs/MOTION.md` is the format; `docs/motion-scene.schema.json` the schema. The
+  player (`window.boothMotion`, API v1) renders any time t deterministically (`seek(t)`), so preview, scrub and export
+  agree. `features` says what a player supports: 2 adds code, math, axes/graph, path fill and morphs, and the
+  manim-style presets. A bundle keeps its own player (old documents render as they did) until an edit first uses a
+  features-2 element or preset, when `MotionDocument.upgradePlayer` gives it Booth's.
+- **Host.** `MotionPlayer` loads a bundle in a `WKWebView` through a private URL scheme (`boothmotion://bundle/…`), and
+  calls seek, setProps, getElementRect and elementAt; `MotionRender` snapshots frames into PNGs, contact sheets and
+  H.264 movies offscreen.
+- **Editing.** `MotionDocument` holds scene.json as plain JSON (nothing a newer player understands is lost) and edits
+  it with small ops (`set`, `add`, `remove`, `animate`, `key`, `unanimate`, `morph`, `shot`, `unshot`, `beat`,
+  `canvas`, `theme`, `meta`), all or nothing. The editor, the MCP tool and the CLI all use the same ops.
+- **Projects.** `documents["board"]` (`BoardDocument`) points at `motion/<name>.boothmotion` in the project. Its
+  render (`motion/render.mp4`) is the project's picture, re-rendered when scene.json's hash changes; with `keepVideo`
+  (a document attached to a project that has its own video) the project's video stays the picture and Board's export
+  uses the render through `BoardProject.pictureProject`.
+- **Diagrams.** `GoDrawClient` (draw.biswas.me; token in `~/Library/Application Support/Booth/godraw.json`, 0600, or
+  `BOOTH_GODRAW_TOKEN`), lenient go-draw/Excalidraw/SVG import (`Diagram`), a compact `DiagramSpec`, and
+  `BoardDirector` (auto-direction: one camera shot per line) → `MotionFromDiagram` (elements, presets, camera, beats).
+- **Sprites.** `MotionSprites` exports a drawing's SVG (`export.svg?bg=transparent&v=<revision>`, so a CDN can't serve
+  an old one) into `assets/sprites/`, with the asset entry as its manifest (`source {tool, id, revision, url,
+  title}`); `refresh` re-exports the ones whose drawing changed (elements keep their width, height follows the
+  aspect). `sprite_create` writes a drawing from a shorthand element list (rect with `r` px corners, ellipse, diamond,
+  text, arrow/line, poly, path) or a `DiagramSpec`.
+- **manim-style motion** (player features 2, ideas from 3b1b/manim, MIT, rebuilt for the DOM): glyph layouts (code
+  tokens from Prism, TeX characters from KaTeX with their fonts baked in) drawn as absolutely placed spans; Write
+  outlines then fills each glyph in turn; a Transform pairs glyphs by an LCS of their text (plus equal leftovers, so
+  moved tokens glide), fades and shrinks the removed and grows the added; TeX's skeleton (bars, roots) crossfades.
+  Code focus is a box between line ranges with the rest dimmed. Graphs sample `fn` over the axes' range and morph
+  by interpolating y; paths morph by resampling both outlines to 160 points (closed ones rotated to match).
+- **Board mode** (`Board/BoardEditor.swift`): the player live, click to select, drag to move, inspector, presets and
+  keyframes, camera shots, beats from lines, sprites, code/math/graph and Morph at Playhead, undo; it reloads when
+  scene.json changes on disk (MCP edits).
+- **MCP** (`MCP/MotionTool.swift`): `motion` (outline, ops incl. sprite ops, refresh, render, attach, open, new,
+  redirect, diagrams); every ops call is one step for `undo` (`EditHistory` keeps `.scene.json` snapshots beside
+  project ones); `look` on a Board project renders the scene live in a helper process (WebKit needs a run loop).
+
 ### 5. Shared services (`Core/Services.swift`)
 
 - **TranscriptionService**: speech to words (whisper.cpp with tightened word edges), words to lines (a break at each
@@ -383,6 +427,13 @@ Run `scripts/build.sh release`, then:
   audio-only files with caption sidecars; burned captions (a frame PNG to look at) with music and the leveler; a
   Stage cut exported and compared frame-for-frame with the uncut recording; and, given a Booth project (on a copy),
   that project exported at 720p with its script burned in.
+- **`Booth board-test <out-dir>`** (with `BOOTH_PROJECTS_DIR` set to a scratch folder) checks Board: a diagram spec →
+  go-draw and back, auto-direction (a shot per line, every target framed, varied moves), a Board project rendered at
+  60 fps with the scene's length, the generic motion checks, an edit marking the picture stale, a re-render, and a
+  1080p60 export. **`Booth motion-test <bundle> <out-dir>`** checks any bundle (determinism, live and saved edits,
+  render length); **`Booth motion-manim-test <out-dir>`** checks features 2 on a demo scene (Write on text, code and
+  TeX, focus, code/TeX/graph/path morphs, Create, trace, Indicate, Circumscribe, determinism mid-morph, a live edit
+  of a morphing element) and writes PNGs to look at.
 - **`Booth music-test <out-dir> [projects-dir] [project]`** checks music: generator determinism, exact lengths,
   loudness and peaks, clean audio and an intro that builds, with one WAV per mood to listen to; the Openverse search
   (licence filtering, a CC BY download with its sidecar, refusal without attribution, the library index); and, on a

@@ -1,10 +1,11 @@
 # Booth roadmap
 
-Booth is one app with three modes on one shared core:
+Booth is one app with four modes on one shared core:
 
 - **Booth**: voice any video against timed text (teleprompter, takes, punch-ins, cleanup).
 - **Stage**: record screen, camera, mic and system audio, then polish automatically (smooth cursor, auto-zoom, styled frame, camera layouts).
 - **Cutting Room**: edit on a timeline (cuts, speed, zoom and layout segments, annotations, cursor effects, captions).
+- **Board**: make the picture as a motion document (diagram-directed scenes, go-draw sprites, manim-style code and math).
 
 A project flows Stage → Cutting Room → Booth, but any project opens in any mode. Features used by more than one mode live in `Sources/Booth/Core` (see `docs/ARCHITECTURE.md`).
 
@@ -41,7 +42,17 @@ A project flows Stage → Cutting Room → Booth, but any project opens in any m
 - Export presets: MP4 H.264/HEVC 720p/1080p/4K at 30/60, ProRes master, GIF, audio only.
 - "Send to Booth": voice the edited video with the teleprompter.
 
+## Phase 5: music (done)
+- Generated beds per mood fitted to the project; Openverse library (CC0/PD, CC BY with credits); auto-balance against the voice, ducking, voice-band dip; mix report and listen; `music` MCP tool.
+
+## Phase 6: Board and motion documents (done)
+- `.boothmotion` documents hosted, edited and rendered in Booth; Board projects from go-draw diagrams or bundles; attach to a project that keeps its video.
+- go-draw sprites with refresh; go-draw gained rect `cornerRadius` and filled polygon/path elements.
+- manim-style motion in the player (code, math, axes/graph, morphs, Write/Create/Transform/Indicate/Circumscribe); `motion` MCP tool.
+
 ## Later
+- A `manim` element rendered by the manim CLI into a cached transparent video when manim is installed.
+- Faster motion renders (WebKit snapshots run at about 5 frames/s at 1080p on scenes with camera motion blur).
 - First real recording on this Mac (needs Screen Recording, Input Monitoring, Camera and Microphone granted to Booth), and a click-through of every mode's UI.
 - Camera background removal or blur; automatic blur of emails, keys and faces; colour looks; typing speed-up; window spotlight; slide markers.
 

@@ -2,7 +2,7 @@
 
 A macOS app for voicing videos. A project is any video plus the lines you read over it, each with a start and a finish. Booth shows a teleprompter in time with the video, records full passes, single lines, or just a few words, then cleans up the audio and muxes it back onto the video.
 
-Booth is the first of three modes that share one project timeline: **Booth** (voice), **Stage** (record the screen, coming next) and **Cutting Room** (edit, coming next). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Booth is one of four modes that share one project timeline: **Booth** (voice), **Stage** (record the screen), **Cutting Room** (edit) and **Board** (motion graphics made in Booth). The project list stays in the sidebar in every mode, by each project's short name (right-click → Rename… changes it). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 It also runs as an MCP server, so Claude (or another MCP client) can make projects, edit lines, check whether each line fits its slot and tighten the ones that run long while you read.
 
@@ -61,6 +61,17 @@ How it sits under the voice: **Balance against the voice** (on by default) measu
 
 From the command line: `Booth music generate|analyze|search|get|library|add|mix|report|preview|credits|remove` (run `Booth music` for the arguments), and `Booth music-test <out-dir> [projects-dir] [project]` checks all of it.
 
+## Board: motion graphics
+
+A Board project's picture is a **motion document**, a `.boothmotion` folder (`scene.json`, its own HTML player, sprites; format in [docs/MOTION.md](docs/MOTION.md)). Booth plays it in a web view, renders it frame by frame (any frame always looks the same), and treats the render as the project's video, so it's voiced, edited and exported like any other.
+
+- **Start** from a go-draw diagram (auto-directed into camera shots against your lines), from a `.boothmotion`, or **attach** one to an existing project: the project keeps its own video, lines and takes, and Board exports the motion under its voice.
+- **Edit** in the preview: click to select, drag to move, the inspector for props, presets and keyframes at the playhead, camera shots, beats from the lines, undo. Edits made over MCP show up live.
+- **Sprites from go-draw** (the diagram tool at draw.biswas.me): **Add → Sprite from go-draw**, **New Sprite in go-draw…** (opens a blank drawing), and **Import/Refresh from go-draw** (brings in new drawings and re-exports sprites whose drawing changed; each sprite remembers its drawing and revision). The go-draw token lives in `~/Library/Application Support/Booth/godraw.json` (mode 0600), never in the repo.
+- **manim-style motion**, built into the player (no Python): **code** (highlighted, written token by token, a focus box that glides between lines while the rest dims, and a morph to the next version where kept tokens glide, removed ones fade and added ones grow), **math** (TeX via KaTeX, written on, and morphs where matching symbols move), **axes and graphs** (drawn on, a dot tracing the curve, the curve bending into the next function), path shape morphs, and the presets Write, Create, FadeIn, Transform, Indicate and Circumscribe. **Add → Code / Math / Axes and Graph**; select one and **Morph at Playhead** for its next state.
+
+From the command line: `Booth board list|outline|create|new|open|attach|redirect|render|export` and `Booth motion-frame|motion-render|motion-sheet|motion-outline|motion-edit <bundle> …`.
+
 ## Build
 
 Requires macOS 15 on Apple silicon and the Command Line Tools.
@@ -91,6 +102,7 @@ The MCP server is built so an agent can record, understand, edit and finish a lo
 | `edit`, `undo` | Many ops in one all-or-nothing step: cuts, cut by transcript text, fillers, pauses, speed, freeze, zooms, layouts, annotations, transitions, captions, music, leveler, fades, loudness, look. Every call is undoable (history on disk). |
 | `render_preview`, `export`, `job`, `send_to_booth` | A quick low-res preview with a contact sheet; full exports and hand-offs to Booth as background jobs. |
 | `music`, `find_music` | Background music: free search (Openverse, CC0/PD; CC BY with credit), the library, beds made in Booth fitted to the project, balance against the voice (LU under it), ducking, voice-band dip, a mix report (masking, levels) and a short listen. `find_music` lists audio files in `~/Music` and the project. The `edit` op `music{file \| generate{…}, bed_db, volume_db, …}` sets music as part of a bigger edit. |
+| `motion` | A project's motion document: a short outline; batched ops (props, add/remove elements, presets, keyframes, morphs, camera shots, beats, sprites from go-draw drawings or made from a compact element spec), each call one `undo` step; refresh changed go-draw sprites; attach, open or make one from a diagram; render the picture. `look` shows a Board project's scene live. |
 | `voice`, `script_file` | Booth takes (transcribe, analyze, process) and line files (save to `.md`, export `.srt`/`.vtt`/`.txt`, list scripts). |
 | `app` | Drives the running app over a local socket: status, open a project, switch mode, play, pause, seek, pick a line, open the teleprompter, start/pause/mark/stop recordings. |
 
