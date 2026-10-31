@@ -211,6 +211,12 @@ struct Diagram: Codable, Hashable {
     }
 
     /// Each connector's ends resolved to the shape they touch (within `tolerance`), as go-draw's outline does.
+    static func distance(_ p: CGPoint, _ a: CGPoint, _ b: CGPoint) -> Double {
+        let dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy
+        let t = l2 == 0 ? 0 : max(0, min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2))
+        return hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy))
+    }
+
     func links(tolerance: Double = 24) -> [Link] {
         let shapes = drawable.filter(\.isShape)
         // The closest shape; among shapes the point is equally close to (e.g. inside a group box and next to a
@@ -222,7 +228,16 @@ struct Diagram: Codable, Hashable {
                 let dx = max(0, max(b.minX - p.x, p.x - b.maxX)), dy = max(0, max(b.minY - p.y, p.y - b.maxY))
                 // Inside a box counts as touching it only near its edge.
                 let inside = b.contains(p)
-                let d = inside ? min(p.x - b.minX, b.maxX - p.x, p.y - b.minY, b.maxY - p.y) : hypot(dx, dy)
+                var d = inside ? min(p.x - b.minX, b.maxX - p.x, p.y - b.minY, b.maxY - p.y) : hypot(dx, dy)
+                // Diamonds and ellipses: how far from their own outline (an arrow leaving a diamond's slanted side
+                // starts well inside its box).
+                if s.type == "diamond" {
+                    let v = [CGPoint(x: b.midX, y: b.minY), CGPoint(x: b.maxX, y: b.midY), CGPoint(x: b.midX, y: b.maxY), CGPoint(x: b.minX, y: b.midY)]
+                    d = (0..<4).map { Self.distance(p, v[$0], v[($0 + 1) % 4]) }.min() ?? d
+                } else if s.type == "ellipse", b.width > 0, b.height > 0 {
+                    let r = hypot((p.x - b.midX) / (b.width / 2), (p.y - b.midY) / (b.height / 2))
+                    d = abs(r - 1) * min(b.width, b.height) / 2
+                }
                 guard d <= tolerance else { continue }
                 let area = b.width * b.height
                 if let cur = best, (d.rounded() > cur.1.rounded() || (d.rounded() == cur.1.rounded() && area >= cur.2)) { continue }
