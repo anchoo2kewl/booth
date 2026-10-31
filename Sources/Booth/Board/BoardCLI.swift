@@ -10,8 +10,9 @@ import SwiftUI
 //   Booth board new <id|url|file> [lines.txt] [title]  a Board project from a diagram (auto-directed, rendered)
 //   Booth board open <bundle.boothmotion> [title]      a Board project around an existing motion document
 //   Booth board redirect <project>                     re-direct a diagram-made scene for the current lines
-//   Booth board attach <project> <bundle>              attach a motion document to a project (it keeps its video)
-//   Booth board render <project>                       re-render the picture if the scene changed
+//   Booth board attach <project> <bundle> [--picture] [--lines]  attach a motion document (rendered by the app; --inline here)
+//   Booth board adopt <project> [--picture] [--lines]  the render becomes the picture; the beats become the lines
+//   Booth board render <project> [--inline]            re-render the picture if the scene changed (in the app's queue)
 //   Booth board export <project> <out.mp4> [height] [fps] [h264|hevc|prores]
 //   Booth board view-test <bundle> <out-dir> [t] [pre]  the editor's on-screen player in a window (window.png, snapshot.png)
 //   Booth board-test <out-dir>                         end-to-end check (set BOOTH_PROJECTS_DIR to a scratch folder)
@@ -19,6 +20,15 @@ import SwiftUI
 enum BoardCLI {
     static func run(_ cmd: String, _ a: [String]) -> Bool {
         guard cmd == "board" || cmd == "board-test" else { return false }
+        // Renders run in the app (its render queue shows them, with progress). This process never becomes an app
+        // itself, so Booth still opens normally while a render it asked for is going.
+        if cmd == "board", let sub = a.first, ["attach", "adopt", "render"].contains(sub), !a.contains("--inline") {
+            do { try delegated(sub, Array(a.dropFirst())) } catch {
+                print("error: \(error.localizedDescription)")
+                exit(1)
+            }
+            exit(0)
+        }
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
         Task { @MainActor in
@@ -32,6 +42,58 @@ enum BoardCLI {
         }
         app.run()
         return true
+    }
+
+    /// attach / adopt / render with the picture rendered by the app (started in the background if it isn't running).
+    static func delegated(_ sub: String, _ r: [String]) throws {
+        guard let id = r.first else { usage() }
+        var p = try ProjectStore.find(id)
+        switch sub {
+        case "attach":
+            guard r.count >= 2 else { usage() }
+            try BoardProject.attach(URL(fileURLWithPath: (r[1] as NSString).expandingTildeInPath), to: &p)
+            if r.contains("--picture") || r.contains("--lines") { try BoardProject.adopt(&p, picture: r.contains("--picture"), lines: r.contains("--lines")) }
+            p = try ProjectStore.save(p)
+        case "adopt":
+            try BoardProject.adopt(&p, picture: r.contains("--picture"), lines: r.contains("--lines"))
+            p = try ProjectStore.save(p)
+        default: break
+        }
+        let stale = BoardProject.isStale(p)
+        if stale { try renderInApp(p.id) }
+        p = try ProjectStore.find(p.id)
+        switch sub {
+        case "attach": print("attached \(BoardProject.document(p)?.bundle ?? "") to \(p.id)\(BoardProject.document(p)?.keepVideo == true ? " (keeps its video)" : "")")
+        case "adopt": print("\(p.id): picture \(p.videoURL.lastPathComponent) (\(String(format: "%.1f", p.videoDuration)) s), \(p.lines.count) lines")
+        default: print(stale ? "rendered" : "up to date")
+        }
+    }
+
+    /// Queue the render in the app and follow it until it ends.
+    static func renderInApp(_ id: String) throws {
+        try ControlClient.ensureRunning(wait: 30)
+        let r = try ControlClient.send(["action": "render", "project": id])
+        if let e = r["error"] as? String { throw Control.ControlError(message: e) }
+        guard let job = r["id"] as? String else { throw Control.ControlError(message: "the app didn't take the render") }
+        print("rendering \(id) in Booth (job \(job); progress in Booth's toolbar)")
+        var last = -1
+        while true {
+            Thread.sleep(forTimeInterval: 1)
+            guard let s = try? ControlClient.send(["action": "jobs", "id": job]) else { continue }
+            let status = s["status"] as? String ?? ""
+            let pct = Int(((s["progress"] as? Double) ?? 0) * 100)
+            if pct / 10 != last / 10, status == "running" {
+                last = pct
+                let left = (s["remaining"] as? Int).map { " (about \($0 / 60) min \($0 % 60) s left)" } ?? ""
+                print("  \(pct)%\(left)")
+            }
+            switch status {
+            case "done": return
+            case "failed": throw Control.ControlError(message: s["error"] as? String ?? "render failed")
+            case "cancelled": throw Control.ControlError(message: "render cancelled")
+            default: continue
+            }
+        }
     }
 
     private static func usage() -> Never {

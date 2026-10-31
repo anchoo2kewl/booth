@@ -89,8 +89,11 @@ extension MCPServer {
         case "render":
             let p = try project()
             guard BoardProject.isStale(p) else { return .text("picture up to date") }
-            try launchBooth(["board", "render", p.id])
-            return .text("rendering \(p.id) in the background (outline shows stale:false when done)")
+            // the app renders it in its queue (started in the background if needed); progress shows in its toolbar
+            try ControlClient.ensureRunning(wait: 30)
+            let r = try ControlClient.send(["action": "render", "project": p.id])
+            if let e = r["error"] as? String { throw ToolError(message: e) }
+            return .text("rendering \(p.id) in Booth (job \(r["id"] as? String ?? "?"); app action jobs for progress; outline shows stale:false when done)")
         case "attach":
             guard let b = a["bundle"] as? String else { throw ToolError(message: "bundle path required") }
             let p = try ProjectStore.find(a["project"] as? String ?? "latest")

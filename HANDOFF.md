@@ -18,6 +18,18 @@
 3. ciso-ep1 script: the user is reading the third rewrite (natural-speech version); save to the .md when approved, then do episodes 2–8 in the same style.
 4. Later items in docs/ROADMAP.md. Publishing to GitHub needs the user's go-ahead.
 
+## Done 2026-10-31 (evening): renders run in the app
+- **Jobs** (`Core/Jobs.swift`, `Views/JobsView.swift`): picture renders are queued and run one at a time inside the
+  app; exports are tracked too. Toolbar: a ring + "Rendering 45%" (+N queued); click for every job with progress,
+  time left, cancel, Show in Finder, Clear Finished.
+- `Booth board attach|adopt|render` no longer render in their own process (that process registered as Booth with
+  macOS, so opening Booth just activated it): they do the file work, start the app hidden if needed, queue the
+  render over the control socket and print its progress. `--inline` keeps the old in-process render (tests).
+  Control/MCP `app`: render{project}, jobs{id?}, cancel_job{id}; MCP `motion render` queues in the app.
+- Checked live: while a delegated render ran, `lsappinfo` showed one Booth (the app), and jobs reported progress and
+  seconds left. Not yet seen by eye: the toolbar ring/popover (the user was recording; the test render was
+  cancelled). A throwaway project `zz-render-test` is left in the projects folder to delete.
+
 ## Done 2026-10-31 (late): kits
 - **Kits** (`Core/MotionKit.swift`, `docs/KITS.md`): shared looks and components across films, kits extend kits.
   Ops `use_kit` / `insert` expand into plain ops (+ new `asset` op); saving a film's element into a kit copies its

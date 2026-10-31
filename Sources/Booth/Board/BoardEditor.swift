@@ -1087,18 +1087,18 @@ final class BoardEditorModel: ObservableObject {
     /// Render the picture if the scene changed (Booth, Cutting Room and export use it).
     func renderPicture() async -> Bool {
         flushSave()
-        guard var p = project, BoardProject.isStale(p) else { return true }
-        rendering = 0
+        guard let p = project, BoardProject.isStale(p) else { return true }
+        // through the app's render queue, so it shows with the other renders (and isn't run twice)
+        let j = Jobs.shared.renderPicture(p.id)
+        rendering = j.progress
         defer { rendering = nil }
-        do {
-            try await BoardProject.renderIfNeeded(&p) { [weak self] f in self?.rendering = f }
-            try ProjectStore.save(p)
-            state.show(p)
-            return true
-        } catch {
-            state.message = "Rendering: \(error.localizedDescription)"
-            return false
+        let watch = Task { [weak self] in
+            while !Task.isCancelled, j.active { self?.rendering = j.progress; try? await Task.sleep(nanoseconds: 200_000_000) }
         }
+        await Jobs.shared.wait(j)
+        watch.cancel()
+        if j.status == .failed { state.message = "Rendering: \(j.error ?? "failed")" }
+        return j.status == .done
     }
 
     func voiceInBooth() {

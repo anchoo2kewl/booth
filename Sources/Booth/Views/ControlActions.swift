@@ -76,6 +76,26 @@ enum ControlActions {
                 return ["player": info, "frame": "\(p.webView.frame)", "window": p.webView.window != nil, "hidden": p.webView.isHiddenOrHasHiddenAncestor,
                         "superview": String(describing: type(of: p.webView.superview as Any))]
 
+            case "render":
+                // queue a Board project's picture render in the app (the CLI and MCP hand renders here)
+                guard let id = req["project"] as? String else { throw Control.ControlError(message: "project is required") }
+                let p = try ProjectStore.find(id)
+                guard BoardProject.isBoard(p) else { throw Control.ControlError(message: "\(p.id) has no motion document") }
+                return Jobs.shared.renderPicture(p.id).summary
+
+            case "jobs":
+                // what the app is rendering or exporting, newest first (one job with id)
+                if let id = req["id"] as? String {
+                    guard let j = Jobs.shared.job(id) else { throw Control.ControlError(message: "no job \(id)") }
+                    return j.summary
+                }
+                return ["jobs": Jobs.shared.list.map(\.summary)]
+
+            case "cancel_job":
+                guard let id = req["id"] as? String, let j = Jobs.shared.job(id) else { throw Control.ControlError(message: "no such job") }
+                j.cancel()
+                return j.summary
+
             case "board_reload":
                 BoardEditorModel.current?.reloadIfChangedOnDisk()
                 return status(state)

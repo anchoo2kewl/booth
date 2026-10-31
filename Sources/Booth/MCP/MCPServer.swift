@@ -130,8 +130,10 @@ enum MCPServer {
              | seek{t} | select_line{line} | open_teleprompter | record_start{kind:full|line|stage, line, source:display|window|area, window, \
              mic, camera, system_audio, countdown, new_project} | record_pause | marker | record_stop | board{project, select:id|[ids]|null, \
              shot:id|null, seek, play, zoom:px/s|"fit", view:camera|free, auto_key, library} (Board editor UI; opens the project in Board; \
-             replies with its state: selection, playhead, camera, view, auto-key) | board_debug{snapshot:path.png}.
-             """, ["action": S, "project": S, "mode": S, "t": N, "line": I, "kind": S, "source": S, "window": S, "mic": B, "camera": B,
+             replies with its state: selection, playhead, camera, view, auto-key) | board_debug{snapshot:path.png} \
+             | render{project} (queue a Board picture render in the app) | jobs{id?} (renders and exports: status, progress, \
+             seconds left) | cancel_job{id}.
+             """, ["action": S, "project": S, "id": S, "mode": S, "t": N, "line": I, "kind": S, "source": S, "window": S, "mic": B, "camera": B,
                    "system_audio": B, "countdown": B, "new_project": B, "select": ["description": "element id, [ids] or null"], "shot": S,
                    "seek": N, "play": B, "zoom": ["description": "timeline px per second, or \"fit\""], "view": S, "auto_key": B, "library": B,
                    "snapshot": S], required: ["action"]),

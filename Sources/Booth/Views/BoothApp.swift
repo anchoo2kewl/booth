@@ -94,11 +94,13 @@ struct RootView: View {
         }
             .toolbar {
                 ToolbarItem(placement: .principal) { ModePicker() }
+                ToolbarItem(placement: .primaryAction) { JobsButton() }
             }
             .sheet(isPresented: $state.showNewProject) { NewProjectSheet().environmentObject(state) }
             .sheet(isPresented: $state.showPasteLines) { PasteLinesSheet().environmentObject(state) }
             .overlay(alignment: .bottom) { StatusBar() }
             .onChange(of: state.prompterRequests) { openWindow(id: "prompter") }
+            .onAppear { Jobs.shared.state = state }
     }
 }
 

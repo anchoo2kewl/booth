@@ -139,15 +139,19 @@ final class ExportModel: ObservableObject, Identifiable {
         error = nil
         files = []
         progress = 0
+        let tracked = Jobs.shared.track(kind: "Export", title: state.project?.id ?? url.deletingPathExtension().lastPathComponent,
+                                        detail: url.lastPathComponent) { [weak self] in self?.cancel() }
         task = Task {
             do {
                 let out = try await ExportService.export(job, settings: s, to: url) { f in
-                    Task { @MainActor [weak self] in if self?.progress != nil { self?.progress = f } }
+                    Task { @MainActor [weak self] in if self?.progress != nil { self?.progress = f; tracked.progress = f } }
                 }
                 progress = nil
                 files = out
+                Jobs.shared.finish(tracked, output: url)
                 state.message = "Exported \(url.lastPathComponent)"
             } catch {
+                Jobs.shared.finish(tracked, error: error)
                 progress = nil
                 self.error = (error is CancellationError || (error as? ExportError).map { if case .cancelled = $0 { true } else { false } } == true)
                     ? "Cancelled" : error.localizedDescription
