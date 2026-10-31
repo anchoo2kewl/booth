@@ -59,7 +59,7 @@ struct ChainSettings: Codable, Equatable {
     var studioEnabled = true
     var studioTone = 0.8
     var warmth = 0.3
-    var room = 0.0
+    var room = 0.25
 
     var deessEnabled = true
     var deessFreq = 6000.0

@@ -30,7 +30,7 @@
   balance follows the take (processed or raw) and the master level; recording and punch-ins still play the bare take.
 - **Studio sound** (Audio/Studio.swift, on by default): the take's speech is EQ'd octave by octave toward a finished
   broadcast voice-over's balance (studio tone 80%), aimed at the result *after* compression and the limiter (both
-  shift the balance; it measures, re-aims, up to 3 passes); warmth (gentle saturation, 30%); optional small room (0).
+  shift the balance; it measures, re-aims, up to 3 passes); warmth (gentle saturation, 30%); small room (25%, the user picked it by ear).
   `studio-test [take.wav…]` checks the measurement and the match and prints a take's balance against the target.
 - Process guard: the stamp no longer includes EQ band ids (new every launch) and sorts keys, so "Processed ✓" holds
   across launches. Control/MCP `app process{preset?}` runs the app's own Process (with the user's plosive/studio choices).
