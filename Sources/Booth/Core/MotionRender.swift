@@ -89,11 +89,12 @@ enum MotionRender {
 /// Command-line access. WebKit needs the main run loop, so these run inside NSApplication instead of blocking.
 ///   Booth motion-frame <bundle> <t> <out.png> [height]
 ///   Booth motion-render <bundle> <out.mp4> [height] [fps]
+///   Booth motion-sheet <bundle> <out.jpg> <tile-width> <t,t,…> [columns]   frames as one small JPEG (for MCP)
 ///   Booth motion-outline <bundle>
 ///   Booth motion-edit <bundle> <ops.json>            apply ops (see MotionDocument) and save
 enum MotionCLI {
     static func run(_ cmd: String, _ a: [String]) -> Bool {
-        guard ["motion-frame", "motion-render", "motion-outline", "motion-edit", "motion-test"].contains(cmd) else { return false }
+        guard ["motion-frame", "motion-render", "motion-sheet", "motion-outline", "motion-edit", "motion-test"].contains(cmd) else { return false }
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
         Task { @MainActor in
@@ -132,6 +133,21 @@ enum MotionCLI {
             let r = try await MotionRender.movie(bundle: b, to: URL(fileURLWithPath: a[1]), size: try size(b, height: a.count > 2 ? a[2] : nil),
                                                  fps: a.count > 3 ? Double(a[3]) : nil)
             print(String(format: "%@  %d frames in %.1f s (%.1f frames/s)", a[1], r.frames, r.seconds, Double(r.frames) / r.seconds))
+        case "motion-sheet":
+            guard a.count >= 4 else { print("usage: Booth motion-sheet <bundle> <out.jpg> <tile-width> <t,t,…> [columns]"); exit(2) }
+            let b = URL(fileURLWithPath: a[0])
+            let tw = Int(a[2]) ?? 320
+            let times = a[3].split(separator: ",").compactMap { Double($0) }
+            let d = try MotionDocument.load(b)
+            let h = (Double(tw) * d.height / d.width).rounded()
+            let (p, size) = try await MotionRender.player(b, size: CGSize(width: Double(tw), height: h))
+            var tiles: [LookSheet.Tile] = []
+            for t in times { tiles.append(LookSheet.Tile(t: t, image: try await p.frame(at: t, size: size))) }
+            p.close()
+            let cols = a.count > 4 ? Int(a[4]) ?? 3 : (times.count <= 4 ? times.count : times.count <= 9 ? 3 : 4)
+            guard let sheet = tiles.count == 1 ? tiles[0].image : LookSheet.sheet(tiles, tileWidth: tw, columns: cols) else { throw VideoError.writeFailed("sheet") }
+            try LookSheet.jpeg(sheet, quality: 0.7).write(to: URL(fileURLWithPath: a[1]))
+            print("\(a[1]) \(sheet.width)×\(sheet.height)")
         case "motion-outline":
             guard let path = a.first else { print("usage: Booth motion-outline <bundle>"); exit(2) }
             let d = try MotionDocument.load(URL(fileURLWithPath: path))
