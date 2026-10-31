@@ -1,4 +1,4 @@
-# Booth — handoff (2026-10-30)
+# Booth — handoff (2026-10-30, late)
 
 ## State
 - Three modes on one shared core: **Booth** (voice any video with timed lines), **Stage** (record screen/camera/mic/system audio with the cursor kept separate; auto-polish), **Cutting Room** (multi-track editing, annotations, transitions). Shared finishing: captions, edit by transcript, leveler/fades/ducked music, export sheet (H.264/HEVC/ProRes/GIF/audio). See `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/RECORDING_FORMAT.md`.
@@ -17,3 +17,12 @@
 2. GUI walkthrough of all three modes with the user; polish rough edges.
 3. ciso-ep1 script: the user is reading the third rewrite (natural-speech version); save to the .md when approved, then do episodes 2–8 in the same style.
 4. Later items in docs/ROADMAP.md. Publishing to GitHub needs the user's go-ahead.
+
+## Unmerged work (agents stopped at the user's request, 2026-10-30)
+- **Board / motion documents** — branch `worktree-agent-a8e880252901cad06` (worktree in `.claude/worktrees/`): Booth hosts `.boothmotion` bundles (editor, export), project list in every mode, rename; merged main incl. the MCP; the `motion` MCP tool was in progress (3 uncommitted files in that worktree). Not built/tested by me; merge + run all suites before installing.
+- **Music** — branch `worktree-agent-abceaf341e32925a8`: generator, Openverse library (CC0/PD; CC BY with credits), auto-balance/ducking/voice-band dip, mix report, `music` MCP tool, `music-test`. Committed; was re-merging main when stopped.
+- **ep1 motion graphics** — `~/exp/agent-risk-motion` (git): editable bundle `ciso-ep1.boothmotion/` (scene.json, player, go-draw sprites), 540p preview in `renders/`; the final 1080p60 render was stopped mid-way (re-run its render tool).
+- **go-draw** (`~/play/go-draw`): camera frames + outline API commit.
+
+## Known bug (not fixed)
+- The app can overwrite MCP edits made while it's recording/busy: `persist()` / `ProjectStore.rebuild` save the in-memory copy without checking the file changed. Planned fix: 3-way JSON merge in `ProjectStore.save` against the last-read baseline (merge arrays by id/n), and adopt the merged result. This lost ciso-ep1's Oct-23 lines once; they were restored 2026-10-30.
