@@ -13,6 +13,8 @@ swiftc -O scripts/make-icon.swift -o .build/make-icon -sdk "$(xcrun --show-sdk-p
 command rm -rf .build/Booth.iconset
 .build/make-icon .build/Booth.iconset >/dev/null
 iconutil -c icns .build/Booth.iconset -o "$APP/Contents/Resources/Booth.icns"
+# The .boothmotion player Booth copies into the motion documents it creates (see docs/MOTION.md).
+command cp -R Resources/motion-player "$APP/Contents/Resources/motion-player"
 VERSION=$(git describe --tags --always 2>/dev/null || echo 0.1)
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

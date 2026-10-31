@@ -6,6 +6,8 @@ import SwiftUI
 enum Entry {
     static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
+        // Line-buffered output, so long headless runs show progress when piped to a file.
+        setvbuf(stdout, nil, _IOLBF, 0)
         if args.first == "mcp" {
             MCPServer.run()
         } else if args.first == "process" {
@@ -21,6 +23,10 @@ enum Entry {
         } else if args.first == "record-test" {
             StageTests.record(Array(args.dropFirst()))
         } else if let cmd = args.first, StageCLI.run(cmd, Array(args.dropFirst())) {
+            exit(0)
+        } else if let cmd = args.first, MotionCLI.run(cmd, Array(args.dropFirst())) {
+            exit(0)
+        } else if let cmd = args.first, BoardCLI.run(cmd, Array(args.dropFirst())) {
             exit(0)
         } else if let cmd = args.first, CuttingRoomCLI.run(cmd, Array(args.dropFirst())) {
             exit(0)

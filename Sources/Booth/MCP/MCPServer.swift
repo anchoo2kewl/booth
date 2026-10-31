@@ -78,7 +78,9 @@ enum MCPServer {
     static let S: [String: Any] = ["type": "string"], N: [String: Any] = ["type": "number"], I: [String: Any] = ["type": "integer"]
     static let B: [String: Any] = ["type": "boolean"], A: [String: Any] = ["type": "array", "items": [:]], O: [String: Any] = ["type": "object"]
 
-    static let tools: [[String: Any]] = [
+    static var tools: [[String: Any]] { baseTools + [motionTool] }
+
+    static let baseTools: [[String: Any]] = [
         tool("list_projects", "Projects: id, title, length, lines, contents.", [:]),
         tool("create_project", "New project from video, recording (.boothrec, moved in) or script (.md). Lines from lines [{text,start?,finish?}] | import (.srt/.vtt/.txt/.md) | text | draft_from_audio.",
              ["video": S, "recording": S, "script": S, "title": S, "lines": A, "import": S, "text": S, "draft_from_audio": B]),
@@ -230,6 +232,8 @@ enum MCPServer {
             return .text(try voice(project(), a))
         case "script_file":
             return .text(try scriptFile(a))
+        case "motion":
+            return try motion(a)
         case "app":
             return .text(try app(a))
         default:
