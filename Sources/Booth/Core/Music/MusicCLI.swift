@@ -15,6 +15,8 @@ enum MusicCLI {
       Booth music preview <project> <from> <to>
       Booth music remove <project>
       Booth music credits <project>
+      Booth music keep <project> [name=…] [owner=…]   (keep its generated music in the library, owned by you)
+      Booth music owner [name]                      (who music made in Booth is copyright of)
     """
 
     /// Handles `music …` and `music-test`; false for any other command.

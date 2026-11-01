@@ -163,3 +163,9 @@
   phrase); stretch ends trimmed to within 35 dB; 10 ms lookahead. ciso-ep1: nothing audible without a whisper word
   (before: four voiced breaths after the last line), 32.9 s silent. gap-test passes (220 words).
 - `Processor.version` is part of the process stamp, so a chain change reprocesses takes ("already" no longer sticks).
+
+- Music: "Upbeat drive" style; "Louder in pauses by" (pause=, default 3 dB). Keep in Library (`MusicKeep`, `music keep`,
+  MCP keep{name,owner}): a generated bed is copied to ~/Music/Booth/Library/Made in Booth as tagged AAC (title, artist,
+  © owner) with a licence sidecar (source "booth", no credit needed) and its spec. Owner: "Copyright of" in the Make
+  panel / `music owner` (UserDefaults musicCopyrightOwner; set to "AI Agent Lens" here). ciso-ep1 uses drive seed 5,
+  bed -6, band 3, pause 2; kept as "AI Agent Lens - Drive (Agent risk theme)".

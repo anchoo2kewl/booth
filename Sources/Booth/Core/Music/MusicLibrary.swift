@@ -44,7 +44,8 @@ struct LicenseInfo: Codable, Hashable {
     var attribution: String
     var fetched: Date
 
-    var needsCredit: Bool { !["cc0", "pdm"].contains(license.lowercased()) }
+    /// Music made in Booth and kept (source "booth") is the owner's own: no credit line.
+    var needsCredit: Bool { source != "booth" && !["cc0", "pdm"].contains(license.lowercased()) }
 
     var credit: Credit {
         if source == "youtube" {
@@ -192,9 +193,9 @@ enum MusicLibrary {
     }
 
     static var folders: [URL] {
-        get { [downloads] + (UserDefaults.standard.stringArray(forKey: folderKey) ?? []).map { URL(fileURLWithPath: $0) } }
+        get { [downloads, MusicKeep.folder] + (UserDefaults.standard.stringArray(forKey: folderKey) ?? []).map { URL(fileURLWithPath: $0) } }
         set {
-            let extra = newValue.filter { $0.standardizedFileURL != downloads.standardizedFileURL }.map(\.path)
+            let extra = newValue.filter { ![downloads, MusicKeep.folder].map(\.standardizedFileURL).contains($0.standardizedFileURL) }.map(\.path)
             UserDefaults.standard.set(Array(Set(extra)).sorted(), forKey: folderKey)
         }
     }

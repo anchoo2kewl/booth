@@ -186,6 +186,15 @@ enum MusicAPI {
             let p = try load(a["project"])
             let from = double(a, "from") ?? 0, to = double(a, "to") ?? (from + 15)
             return ["path": try MusicMix.preview(p, from: from, to: to).path, "seconds": r1(to - from)]
+        case "keep":
+            // keep the project's generated music in the library, owned by `owner` (default: the copyright setting)
+            let p = try load(a["project"])
+            if let o = a["owner"] as? String, !o.isEmpty, bool(a, "remember") ?? false { MusicKeep.owner = o }
+            let url = try Blocking.run { try await MusicKeep.keep(p, name: a["name"] as? String, owner: a["owner"] as? String) }
+            return ["path": url.path, "copyright": LicenseInfo.read(for: url)?.attribution ?? ""]
+        case "owner":
+            if let o = a["owner"] as? String { MusicKeep.owner = o }
+            return ["owner": MusicKeep.owner]
         case "credits":
             let p = try load(a["project"])
             return ["credits": p.credits.map(\.attribution)]
@@ -236,8 +245,10 @@ enum MusicCommands {
         case "add":
             args["project"] = plain.first
             args["source"] = plain.dropFirst().first
-        case "mix", "report", "credits", "remove":
+        case "mix", "report", "credits", "remove", "keep":
             args["project"] = plain.first
+        case "owner":
+            if !plain.isEmpty { args["owner"] = plain.joined(separator: " ") }
         case "preview":
             args["project"] = plain.first
             if plain.count > 2 { args["from"] = plain[1]; args["to"] = plain[2] }

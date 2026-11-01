@@ -85,6 +85,22 @@ final class MusicPanelModel: ObservableObject {
     enum Source: String, CaseIterable, Identifiable { case generate = "Make", library = "Yours", search = "Free", youtube = "YouTube"; var id: String { rawValue } }
 
     @Published var source = Source.generate
+    @Published var owner = MusicKeep.owner
+    /// "Kept" once this music is in the library (cleared when the music changes).
+    @Published var kept: String?
+
+    @MainActor func keep(_ state: AppState) {
+        guard let p = state.project else { return }
+        kept = "Keeping…"
+        Task { @MainActor in
+            do {
+                let u = try await MusicKeep.keep(p)
+                kept = "Kept"
+                state.message = "Kept \(u.deletingPathExtension().lastPathComponent) in the library"
+                loadLibrary()
+            } catch { kept = nil; state.message = error.localizedDescription }
+        }
+    }
     @Published var spec = MusicSpec()
     @Published var tracks: [LibraryTrack] = []
     @Published var loadingLibrary = false
@@ -276,11 +292,26 @@ struct MusicSection: View {
         HStack {
             Text("Variation \(model.spec.seed)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             Spacer()
-            Button("Another") { model.spec.seed = model.spec.seed &+ 1 }
+            Button("Another") { model.spec.seed = model.spec.seed &+ 1; model.kept = nil }
             Button(s.music.generated == nil ? "Make Music" : "Remake") { state.generateMusic(model.spec) }
                 .disabled(state.project == nil || state.busy != nil)
         }
-        Text("Made here, so it's free to use anywhere. It follows the project's length and swells into each new section of the script.")
+        if s.music.generated != nil {
+            HStack {
+                Button(model.kept ?? "Keep in Library") { model.keep(state) }
+                    .disabled(model.kept != nil)
+                    .help("Save this music to the library, so any project can use it (tagged as yours, no credit needed)")
+                Spacer()
+            }
+        }
+        HStack {
+            Text("Copyright of").font(.caption).foregroundStyle(.secondary)
+            TextField("Owner", text: $model.owner).textFieldStyle(.roundedBorder)
+                .onSubmit { MusicKeep.owner = model.owner }
+                .onChange(of: model.owner) { _, v in MusicKeep.owner = v }
+        }
+        .help("Music made here belongs to this name; kept tracks carry it in their tags")
+        Text("Made here, so it's yours to use anywhere. It follows the project's length and swells into each new section of the script.")
             .font(.caption).foregroundStyle(.secondary)
             .onAppear { if let g = s.music.generated { model.spec = g } }
     }
