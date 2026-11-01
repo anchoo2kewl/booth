@@ -117,15 +117,15 @@ enum MCPServer {
              Background music. action search{query,provider:openverse|ccmixter|archive|jamendo|all,by?,n?} (free music: CC0/PD; \
              by:true adds credited CC BY; ccMixter is CC BY only) | library (your own folders) | \
              generate{mood:calm|uplifting|tech|warm|pulse|ambient|piano|cinematic|inspiring|corporate|playful|lofi|chill|synthwave|\
-             darktech|suspense|news,tempo,key,minor,seed,intensity,drums} (made here, fitted to the project) | \
+             darktech|suspense|news|drive (upbeat four-on-the-floor, crisp plucks),tempo,key,minor,seed,intensity,drums} (made here, fitted to the project) | \
              add{source:gen|path|openverse:<id>|ccmixter:<id>|archive:<id>|jamendo:<id> (from a search)|youtube:<url>, start, length} \
              (youtube: that section of the video's sound, looped over the film) | mix{bed (LU the music sits under the voice while it speaks, as heard after ducking; -12; up to -2),band (extra dB the music's \
-             speech band ducks while the voice speaks, 6),master (finished mix LUFS, -14),gain (fixed dB),duck,attack, \
+             speech band ducks while the voice speaks, 6),master (finished mix LUFS, -14),gain (fixed dB),pause (dB the music rises when nobody speaks; 0 = same as under the voice),duck (0 = off),attack, \
              release,dip,fade_in,fade_out,offset (s into the track),loop_length (s of it to loop; 0 = all),crossfade (s at each loop), \
              start_at,end_at (where in the film it plays; 0 = end),tone (dB, - darker + brighter),width (0 mono … 1.5 wide),loop} | \
              report (voice/bed/ducking/masking) | preview{from,to} (m4a to listen) | credits | remove.
              """, ["project": P, "action": S, "query": S, "provider": S, "by": B, "n": I, "mood": S, "tempo": N, "key": S, "minor": B, "seed": I,
-                    "intensity": N, "drums": B, "source": S, "start": N, "length": N, "bed": N, "gain": N, "duck": N, "attack": N, "release": N,
+                    "intensity": N, "drums": B, "source": S, "start": N, "length": N, "bed": N, "gain": N, "pause": N, "duck": N, "attack": N, "release": N,
                     "dip": N, "fade_in": N, "fade_out": N, "offset": N, "loop_length": N, "crossfade": N, "start_at": N, "end_at": N, "tone": N,
                     "width": N, "loop": B, "band": N, "master": N, "from": N, "to": N], required: ["action"]),
         tool("voice", "Booth takes. action transcribe (measure the read) | analyze | process (cleanup + mux; preset, settings {targetLUFS…}, output) | presets.",

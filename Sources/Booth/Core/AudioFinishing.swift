@@ -22,7 +22,8 @@ struct LevelerSettings: Codable, Hashable {
 
 struct DuckSettings: Codable, Hashable {
     var enabled = true
-    var depthDb = 8.0
+    /// How much louder the music is when nobody speaks (it sits at its balance under the voice and rises by this in pauses).
+    var depthDb = 3.0
     /// Seconds to duck once the voice starts / to recover once it stops (10→90%).
     var attack = 0.15
     var release = 0.8

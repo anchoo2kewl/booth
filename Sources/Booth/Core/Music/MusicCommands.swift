@@ -59,7 +59,7 @@ enum MusicAPI {
 
     static func settingsBrief(_ m: MusicSettings) -> [String: Any] {
         [
-            "auto": m.autoBalance, "bed": r1(m.bedDb), "gain": r1(m.gainDb), "duck": m.duck.enabled ? r1(m.duck.depthDb) : 0,
+            "auto": m.autoBalance, "bed": r1(m.bedDb), "gain": r1(m.gainDb), "duck": m.duck.enabled ? r1(m.duck.depthDb) : 0, "pause": m.duck.enabled ? r1(m.duck.depthDb) : 0,
             "band": m.duck.enabled ? r1(m.duck.speechBandDb) : 0, "attack": r1(m.duck.attack), "release": r1(m.duck.release), "dip": r1(m.voiceDipDb), "fade_in": r1(m.fadeIn),
             "fade_out": r1(m.fadeOut), "offset": r1(m.startOffset), "loop": m.loop, "bpm": r1(m.bpm),
             "loop_length": r1(m.loopLength), "crossfade": r1(m.loopCrossfade), "start_at": r1(m.startAt), "end_at": r1(m.endAt),
@@ -152,6 +152,8 @@ enum MusicAPI {
             if let v = double(a, "band") { m.duck.speechBandDb = max(0, min(12, v)) }
             if let v = double(a, "gain") { m.gainDb = v; if a["auto"] == nil { m.autoBalance = false } }
             if let v = double(a, "duck") { m.duck.enabled = v > 0; if v > 0 { m.duck.depthDb = min(24, v) } }
+            // pause: dB the music rises when nobody speaks; 0 keeps it at its level under the voice (ducking stays on)
+            if let v = double(a, "pause") { m.duck.enabled = true; m.duck.depthDb = max(0, min(24, v)) }
             if let v = double(a, "attack") { m.duck.attack = v }
             if let v = double(a, "release") { m.duck.release = v }
             if let v = double(a, "hold") { m.duck.hold = v }

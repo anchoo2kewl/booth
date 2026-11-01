@@ -41,6 +41,7 @@ struct StereoBuffer {
 enum MusicMood: String, Codable, CaseIterable, Identifiable {
     case calm, uplifting, tech, warm, pulse
     case ambient, piano, cinematic, inspiring, corporate, playful, lofi, chill, synthwave, darktech, suspense, news
+    case drive
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -61,6 +62,7 @@ enum MusicMood: String, Codable, CaseIterable, Identifiable {
         case .darktech: "Dark tech"
         case .suspense: "Suspense"
         case .news: "Newsroom"
+        case .drive: "Upbeat drive"
         }
     }
     /// The instruments and arrangement a style plays with (the first five are their own); the style itself sets the
@@ -72,12 +74,13 @@ enum MusicMood: String, Codable, CaseIterable, Identifiable {
         case .tech, .synthwave, .darktech: .tech
         case .warm, .cinematic, .lofi, .chill: .warm
         case .pulse, .suspense, .news: .pulse
+        case .drive: .drive
         }
     }
 }
 
-/// The five arrangements the generator knows (see MusicMood.recipe).
-enum MusicRecipe { case calm, uplifting, tech, warm, pulse }
+/// The arrangements the generator knows (see MusicMood.recipe).
+enum MusicRecipe { case calm, uplifting, tech, warm, pulse, drive }
 
 /// Everything that decides a generated bed. Optional fields fall back to the mood's defaults.
 struct MusicSpec: Codable, Hashable {
@@ -219,6 +222,10 @@ enum MusicGenerator {
                                      progressions: [[0, 0, 1, 0], [0, 5, 0, 1], [0, 6, 5, 1]], barsPerChord: 2)
         case .news: MoodDefaults(tempo: 120, key: 9, minor: true, drums: true,
                                  progressions: [[0, 5, 6, 4], [0, 3, 6, 5], [5, 6, 0, 0]], barsPerChord: 1)
+        // Upbeat pop for product films: four on the floor, claps, an off-beat bass and sixteenth plucks, all pumping
+        // with the kick.
+        case .drive: MoodDefaults(tempo: 120, key: 10, minor: false, drums: true,
+                                  progressions: [[0, 4, 5, 3], [5, 3, 0, 4], [3, 0, 4, 5]], barsPerChord: 1)
         }
     }
 
@@ -465,7 +472,7 @@ private struct Renderer {
         for (ci, c) in chords.enumerated() {
             let isFinal = ci == chords.count - 1
             let pcs = MusicGenerator.chord(degree: c.degree, key: key, minor: minor,
-                                           seventh: rich && !isFinal, ninth: (mood == .uplifting || isFinal) && c.degree == 0)
+                                           seventh: rich && !isFinal, ninth: (mood == .uplifting || mood == .drive || isFinal) && c.degree == 0)
             // Pad: one long, overlapping note per chord tone.
             let padNotes = MusicGenerator.voice(pcs, lo: mood == .tech || mood == .pulse ? 50 : 52, previous: padPrev)
             padPrev = padNotes
@@ -503,6 +510,7 @@ private struct Renderer {
             case .tech: (0.46, 0.30, 0.50, 0.30, 0.40)
             case .warm: (0.42, 0.55, 0.44, 0.14, 0.32)
             case .pulse: (0.44, 0.26, 0.58, 0.26, 0.46)
+            case .drive: (0.28, 0.40, 0.42, 0.40, 0.55)
             }
         }()
         var sendL = [Float](repeating: 0, count: n), sendR = sendL
@@ -510,13 +518,21 @@ private struct Renderer {
         // The pad swells with the energy too (per 10 ms, smooth enough not to zip).
         var padGain = [Float](repeating: 1, count: n / 480 + 2)
         for k in padGain.indices { padGain[k] = Float(0.6 + 0.4 * intensity(Double(k) * 0.01)) }
+        // Drive pumps everything but the drums with the kick: ducked on each beat, back up over most of it.
+        let pumpDepth: Float = mood == .drive && drums ? 0.55 : 0
+        let beatSamples = beat * fs
         for t in 0..<n {
             let pos = Float(t) / 480, k0 = Int(pos), fr = pos - Float(k0)
-            let pg = lvl.pad * (padGain[k0] * (1 - fr) + padGain[min(k0 + 1, padGain.count - 1)] * fr)
+            var pump: Float = 1
+            if pumpDepth > 0, Double(t) < finalStart * fs {
+                let ph = Double(t).truncatingRemainder(dividingBy: beatSamples) / beatSamples
+                pump = 1 - pumpDepth * Float(pow(1 - min(1, ph / 0.7), 2))
+            }
+            let pg = lvl.pad * (padGain[k0] * (1 - fr) + padGain[min(k0 + 1, padGain.count - 1)] * fr) * pump
             let pl = padL[t] * pg, pr = padR[t] * pg
-            let kl = keysL[t] * lvl.keys, kr = keysR[t] * lvl.keys
-            let al = arpL[t] * lvl.arp, ar = arpR[t] * lvl.arp
-            let bs = bassB[t] * lvl.bass
+            let kl = keysL[t] * lvl.keys * pump, kr = keysR[t] * lvl.keys * pump
+            let al = arpL[t] * lvl.arp * pump, ar = arpR[t] * lvl.arp * pump
+            let bs = bassB[t] * lvl.bass * (pumpDepth > 0 ? 0.35 + 0.65 * pump : 1)
             let dl = drumL[t] * lvl.drum, dr = drumR[t] * lvl.drum
             outL[t] = pl + kl + al + bs + dl
             outR[t] = pr + kr + ar + bs + dr
@@ -528,7 +544,8 @@ private struct Renderer {
         // Keep the reverb out of the low end so the bed stays clear.
         Biquad.highPass(fs: fs, f: 220, q: 0.7).process(&wl)
         Biquad.highPass(fs: fs, f: 220, q: 0.7).process(&wr)
-        for t in 0..<n { outL[t] += wl[t] * 0.9; outR[t] += wr[t] * 0.9 }
+        let wet: Float = mood == .drive ? 0.45 : 0.9
+        for t in 0..<n { outL[t] += wl[t] * wet; outR[t] += wr[t] * wet }
 
         // Master: clean the sub-lows and soften the top, end with a fade, then loudness and peak.
         for ch in [0, 1] {
@@ -536,7 +553,9 @@ private struct Renderer {
             Biquad.highPass(fs: fs, f: 32, q: 0.7).process(&x)
             // A little air on top, a little less 300 Hz mud.
             Biquad.highShelf(fs: fs, f: 7000, gainDb: 2.5, q: 0.7).process(&x)
-            Biquad.peak(fs: fs, f: 300, gainDb: -2, q: 0.8).process(&x)
+            Biquad.peak(fs: fs, f: 300, gainDb: mood == .drive ? -3.5 : -2, q: 0.8).process(&x)
+            // Drive is crisp: presence where the plucks and claps snap.
+            if mood == .drive { Biquad.peak(fs: fs, f: 3200, gainDb: 3.5, q: 0.7).process(&x) }
             if ch == 0 { outL = x } else { outR = x }
         }
         // Remove any DC offset.
@@ -687,6 +706,14 @@ private struct Renderer {
                 t += beat / 2; k += 1
             }
             if isFinal { hits = [(chordStart, len, root, 0.8)] }
+        case .drive:
+            // Off the beat, between the kicks, an octave jump at the end of the bar.
+            var t = chordStart
+            while t < chordEnd - 0.01 {
+                for k in 0..<4 { hits.append((t + (Double(k) + 0.5) * beat, beat * 0.4, k == 3 ? root + 12 : root, k == 0 ? 0.9 : 0.75)) }
+                t += bar
+            }
+            if isFinal { hits = [(chordStart, len, root, 0.8)] }
         }
         for h in hits {
             let g = smoothstep(0.22, 0.38, intensity(h.0))
@@ -761,6 +788,19 @@ private struct Renderer {
                 if isFinal { for m in up.dropFirst() { evs.append(NoteEvent(start: t + 0.06, length: 3 * beat, midi: m, velocity: 0.42)) } }
                 t += bar
             }
+        case .drive:
+            // Short chord stabs on the and-of-two and the four, a pushed one into the next bar.
+            var t = chordStart
+            while t < chordEnd - 0.01 {
+                let hitsAt: [Double] = isFinal ? [0] : [0, 1.5, 3, 3.75]
+                for bt in hitsAt {
+                    for (k, m) in up.prefix(4).enumerated() {
+                        evs.append(NoteEvent(start: t + bt * beat + jitter(), length: isFinal ? 3 * beat : 0.35 * beat, midi: m,
+                                             velocity: (bt == 0 ? 0.42 : 0.34) + rng.range(-0.03, 0.03), pan: -0.3 + 0.2 * Double(k)))
+                    }
+                }
+                t += bar
+            }
         case .pulse:
             var t = chordStart
             while t < chordEnd - 0.01 {
@@ -778,6 +818,8 @@ private struct Renderer {
             switch spec.mood.recipe {
             case .warm: renderPluck(e2, l: &l, r: &r)
             case .tech, .pulse: renderFM(e2, ratio: 3.5, index: 1.6, indexDecay: 0.35, decay: 1.4, l: &l, r: &r)
+            // Crisp electric-piano stabs: a bright attack that closes fast.
+            case .drive: renderFM(e2, ratio: 1, index: 3.4, indexDecay: 0.09, decay: 0.45, l: &l, r: &r)
             default: renderFM(e2, ratio: 1, index: 2.0, indexDecay: 0.5, decay: 1.3, l: &l, r: &r)
             }
         }
@@ -853,7 +895,7 @@ private struct Renderer {
     mutating func renderArp(chordStart: Double, chordEnd: Double, notes: [Int], l: inout [Float], r: inout [Float]) {
         let step: Double
         switch spec.mood.recipe {
-        case .tech: step = beat / 4
+        case .tech, .drive: step = beat / 4
         case .pulse: step = beat / 2
         default: step = beat / 2
         }
@@ -861,11 +903,14 @@ private struct Renderer {
         let pattern = [0, 1, 2, 3, 4, 3, 2, 1].map { min($0, pool.count - 1) }
         var t = chordStart, k = 0
         while t < chordEnd - 0.01 {
-            let g = smoothstep(0.48, 0.66, intensity(t))
+            let g = spec.mood.recipe == .drive ? smoothstep(0.3, 0.45, intensity(t)) : smoothstep(0.48, 0.66, intensity(t))
             if g > 0.01 {
                 let acc = k % 4 == 0 ? 1.0 : 0.7
-                renderSoftPluck(NoteEvent(start: t, length: step * 0.8, midi: pool[pattern[k % pattern.count]],
-                                          velocity: 0.35 * acc * g, pan: k % 2 == 0 ? -0.15 : 0.15), l: &l, r: &r)
+                let e = NoteEvent(start: t, length: step * 0.8, midi: pool[pattern[k % pattern.count]],
+                                  velocity: 0.35 * acc * g, pan: k % 2 == 0 ? -0.15 : 0.15)
+                // Drive's plucks are short and glassy (FM at a 2:1 ratio); the rest use the soft mallet.
+                if spec.mood.recipe == .drive { renderFM(e, ratio: 2, index: 2.6, indexDecay: 0.05, decay: 0.16, l: &l, r: &r) }
+                else { renderSoftPluck(e, l: &l, r: &r) }
             }
             t += step; k += 1
         }
@@ -897,11 +942,21 @@ private struct Renderer {
         let mood = spec.mood.recipe
         var kick = [Float](repeating: 0, count: n)
         var shaker = [Float](repeating: 0, count: n)
+        var clap = [Float](repeating: 0, count: n)
         var t = 0.0
         var b = 0
         while t < finalStart - 0.01 {
-            let g = smoothstep(0.52, 0.7, intensity(t))
-            if g > 0.01 {
+            let g = mood == .drive ? smoothstep(0.3, 0.42, intensity(t)) : smoothstep(0.52, 0.7, intensity(t))
+            if g > 0.01 && mood == .drive {
+                // Four on the floor, claps on two and four, open hats off the beat, quiet closed sixteenths.
+                for k in 0..<4 { addKick(at: t + Double(k) * beat, velocity: 0.95 * g, punch: true, into: &kick) }
+                if intensity(t) > 0.45 { for k in [1.0, 3.0] { addClap(at: t + k * beat, velocity: 0.8 * g, into: &clap) } }
+                for s in 0..<16 {
+                    let pos = t + Double(s) * beat / 4 + rng.range(-0.003, 0.003)
+                    if s % 4 == 2 { addShaker(at: pos, velocity: 0.75 * g, short: false, into: &shaker) }
+                    else if s % 4 != 0 { addShaker(at: pos, velocity: (0.28 + rng.range(-0.04, 0.04)) * g, short: true, into: &shaker) }
+                }
+            } else if g > 0.01 {
                 // Kick: soft, on the beats the mood wants.
                 let kicks: [Double] = mood == .pulse ? [0, 1, 2, 3] : (mood == .uplifting ? [0, 2] : [0, 2.5])
                 for k in kicks { addKick(at: t + k * beat, velocity: 0.75 * g, into: &kick) }
@@ -918,13 +973,34 @@ private struct Renderer {
         }
         Biquad.highPass(fs: fs, f: 5500, q: 0.7).process(&shaker)
         Biquad.lowPass(fs: fs, f: 11000, q: 0.7).process(&shaker)
+        if mood == .drive {
+            Biquad.highPass(fs: fs, f: 700, q: 0.7).process(&clap)
+            Biquad.peak(fs: fs, f: 2200, gainDb: 5, q: 0.9).process(&clap)
+            Biquad.lowPass(fs: fs, f: 8000, q: 0.7).process(&clap)
+            Biquad.lowPass(fs: fs, f: 12000, q: 0.7).process(&shaker)
+        }
+        let hat: Float = mood == .drive ? 0.6 : 1
         for i in 0..<n {
-            l[i] += kick[i] + shaker[i] * 0.85
-            r[i] += kick[i] + shaker[i] * 1.0
+            l[i] += kick[i] + shaker[i] * 0.85 * hat + clap[i] * 0.95
+            r[i] += kick[i] + shaker[i] * hat + clap[i] * 1.0
         }
     }
 
-    func addKick(at start: Double, velocity: Double, into out: inout [Float]) {
+    /// A clap: three quick noise bursts and a short tail.
+    mutating func addClap(at start: Double, velocity: Double, into out: inout [Float]) {
+        let s0 = Int(start * fs), total = Int(0.22 * fs)
+        for i in 0..<total {
+            let idx = s0 + i
+            if idx < 0 { continue }
+            if idx >= n { break }
+            let ts = Double(i) / fs
+            var env = exp(-ts / 0.055)
+            for b in [0.0, 0.011, 0.022] where ts >= b { env += 0.8 * exp(-(ts - b) / 0.004) }
+            out[idx] += rng.bipolar() * Float(env * 0.2 * velocity)
+        }
+    }
+
+    func addKick(at start: Double, velocity: Double, punch: Bool = false, into out: inout [Float]) {
         let s0 = Int(start * fs), total = Int(0.4 * fs)
         var ph = 0.0
         for i in 0..<total {
@@ -932,10 +1008,13 @@ private struct Renderer {
             if idx < 0 { continue }
             if idx >= n { break }
             let ts = Double(i) / fs
-            let f = 46 + 70 * exp(-ts / 0.028)
+            let f = punch ? 50 + 110 * exp(-ts / 0.022) : 46 + 70 * exp(-ts / 0.028)
             ph += f / fs
-            let env = min(1, ts / 0.002) * exp(-ts / 0.16)
-            out[idx] += Float(sin(2 * .pi * ph) * env * 0.5 * velocity)
+            let env = min(1, ts / 0.002) * exp(-ts / (punch ? 0.2 : 0.16))
+            // A punchy kick is driven into a soft clip, with a short click on top.
+            let body = punch ? tanh(1.8 * sin(2 * .pi * ph)) / tanh(1.8) : sin(2 * .pi * ph)
+            let click = punch ? exp(-ts / 0.0015) * 0.35 : 0
+            out[idx] += Float((body * env + click) * 0.5 * velocity)
         }
     }
 

@@ -216,7 +216,8 @@ struct MusicSection: View {
         }
         Toggle("Duck under the voice", isOn: bind(\.music.duck.enabled))
         if s.music.duck.enabled {
-            LabeledSlider("Duck by", value: bind(\.music.duck.depthDb), range: 3...15, format: "%.0f dB")
+            LabeledSlider("Louder in pauses by", value: bind(\.music.duck.depthDb), range: 0...15, format: "%.0f dB")
+                .help("How much the music rises when nobody is speaking (0 keeps it at the level it has under the voice)")
             LabeledSlider("Duck in", value: bind(\.music.duck.attack), range: 0.05...0.6, format: "%.2f s")
             LabeledSlider("Recover", value: bind(\.music.duck.release), range: 0.2...3, format: "%.1f s")
             LabeledSlider("Make room for words", value: bind(\.music.duck.speechBandDb), range: 0...9, format: "%.0f dB")
