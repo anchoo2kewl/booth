@@ -15,7 +15,10 @@ command rm -rf .build/Booth.iconset
 iconutil -c icns .build/Booth.iconset -o "$APP/Contents/Resources/Booth.icns"
 # The .boothmotion player Booth copies into the motion documents it creates (see docs/MOTION.md).
 command cp -R Resources/motion-player "$APP/Contents/Resources/motion-player"
-VERSION=$(git describe --tags --always 2>/dev/null || echo 0.1)
+# BOOTH_VERSION (e.g. 0.1.0) or the latest v* tag sets the version the app shows; the build number is the commit.
+SHORT=${BOOTH_VERSION:-$(git describe --tags --abbrev=0 --match "v*" 2>/dev/null | sed "s/^v//" || true)}
+SHORT=${SHORT:-0.1.0}
+VERSION=$(git describe --tags --always 2>/dev/null || echo "$SHORT")
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -27,7 +30,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleExecutable</key><string>Booth</string>
   <key>CFBundleIconFile</key><string>Booth</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1</string>
+  <key>CFBundleShortVersionString</key><string>${SHORT}</string>
   <key>CFBundleVersion</key><string>${VERSION}</string>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.video</string>

@@ -72,6 +72,16 @@ A Board project's picture is a **motion document**, a `.boothmotion` folder (`sc
 
 From the command line: `Booth board list|outline|create|new|open|attach|redirect|render|export` and `Booth motion-frame|motion-render|motion-sheet|motion-outline|motion-edit <bundle> …`.
 
+## Install (beta)
+
+**0.1.0 is the first beta.** It runs on **macOS 15 or later on Apple silicon (M1 and newer)** only; Intel Macs aren't supported yet.
+
+1. Download `Booth-0.1.0-arm64.dmg` from [Releases](https://github.com/anchoo2kewl/booth/releases), open it and drag **Booth** to **Applications**.
+2. The app isn't notarized yet, so the first time, right-click Booth → **Open** → **Open** (or System Settings → Privacy & Security → **Open Anyway**).
+3. For transcription, fit checks and the enhancer, install the helpers ([Homebrew](https://brew.sh) needed): `scripts/install-models.sh` from this repo (whisper-cli, the `base.en` model, deep-filter).
+
+Booth asks for the microphone when you first record, and Stage asks for screen recording and the camera.
+
 ## Build
 
 Requires macOS 15 on Apple silicon and the Command Line Tools.
@@ -80,6 +90,7 @@ Requires macOS 15 on Apple silicon and the Command Line Tools.
 scripts/build.sh release        # .build/release/Booth
 scripts/bundle.sh               # ad-hoc signed ~/Applications/Booth.app
 scripts/install-models.sh       # whisper-cli, the base.en model, deep-filter
+scripts/make-dmg.sh 0.1.0       # .build/Booth-0.1.0-arm64.dmg (ad-hoc signed, arm64)
 ```
 
 `build.sh` calls `swiftc` directly, because SwiftPM's manifest linking is broken on Command Line Tools 27. `Package.swift` works where SwiftPM is healthy.
@@ -114,4 +125,4 @@ The old tool names (`edit_line`, `get_project`, `process_and_export`, …) still
 
 ## License
 
-MIT
+MIT (see [LICENSE](LICENSE)). The motion player bundles [GSAP](https://gsap.com) (GreenSock's no-charge [standard license](https://gsap.com/standard-license)), [KaTeX](https://katex.org) (MIT, `Resources/motion-player/vendor/KATEX-LICENSE`) and [Prism](https://prismjs.com) (MIT).
