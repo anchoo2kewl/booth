@@ -834,7 +834,7 @@ final class AppState: ObservableObject {
     func processingSignature(_ presetName: String) -> String? {
         guard let p = project, let preset = Preset.all.first(where: { $0.name == presetName }) else { return nil }
         let take = ((try? FileManager.default.attributesOfItem(atPath: p.compositeURL.path))?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-        return "\(preset.name)|\(take)|" + settings(preset).signatureJSON
+        return "\(preset.name)|\(take)|v\(Processor.version)|" + settings(preset).signatureJSON
     }
     func alreadyProcessed(_ presetName: String) -> Bool {
         guard let p = project, p.processedIsCurrent, let sig = processingSignature(presetName),

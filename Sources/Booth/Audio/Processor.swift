@@ -16,6 +16,9 @@ enum ProcessorError: LocalizedError {
 
 /// Runs the full cleanup chain. Pure function of (input, settings); safe to call from any thread.
 enum Processor {
+    /// Bumped when the chain itself changes (not its settings), so a take processed by an older chain is redone.
+    static let version = 2
+
     static let outputRate = 48000.0
 
     static var supportDir: URL {

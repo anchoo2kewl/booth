@@ -4,7 +4,7 @@ import Foundation
 // Silence between words: breaths, gulps, lip smacks and room noise in the pauses are turned down (to nothing at
 // 100%). Speech is found by what breaths and gulps don't have: a pitch. Voiced stretches are kept, then each is
 // widened onto the consonants at its edges ("s", "t", "f", a "p" burst: unvoiced but bright and close to the word),
-// and everything else is a gap. The mask is measured early (on the cleaned voice, before any room is added) and
+// and everything else is a gap: the breath before a phrase, a voiced sigh or hum after it, a gulp. The mask is measured early (on the cleaned voice, before any room is added) and
 // applied last, with short fades so word edges stay natural.
 enum Gaps {
     /// Per 10 ms frame: is it speech (keep) or a gap?
@@ -31,26 +31,35 @@ enum Gaps {
         }
         let voiced = voicing(x, fs: fs, frames: n, loud: loud, levels: lv)
         var keep = voiced
-        // widen each voiced run onto the word around it: up to 200 ms before and after, through frames that are
-        // either loud (within 20 dB of speech: a vowel starting before its pitch settles) or bright and within 32 dB
-        // (a consonant; a breath isn't both); always 30 ms before and 60 ms after
+        // widen each voiced run onto the word around it. After it: up to 250 ms through frames that are loud (within
+        // 20 dB of speech) or bright and within 32 dB (a consonant: "s", "t"), always 60 ms (the vowel's decay). Before
+        // it: only through what's plainly part of the word (within 28 dB, or a bright fricative within 32 dB), crossing a gap
+        // only to reach a consonant burst, so the breath taken just before a phrase stays out.
         func wordy(_ j: Int) -> Bool { lv[j] > loud - 20 || (bright[j] > 0.45 && lv[j] > loud - 32) }
-        // a stop consonant ("t", "k", "ch", "p") has a short closure (near silence) before its burst, so the search
-        // crosses a dip of up to 80 ms when the word carries on after it
-        func reach(from i: Int, step: Int, limit: Int) -> Int {
-            var j = i + step, last = i, dip = 0
-            while j >= 0, j < n, abs(j - i) <= limit {
+        func onset(_ j: Int) -> Bool { lv[j] > loud - 28 || (bright[j] > 0.6 && lv[j] > loud - 32) }
+        // a stop consonant ("t", "k", "ch", "p") at a word's end has a short closure (near silence) before its burst,
+        // so after a word the search crosses a dip of up to 80 ms when the word carries on after it
+        func after(from i: Int) -> Int {
+            var j = i + 1, last = i, dip = 0
+            while j < n, j - i <= 25 {
                 if wordy(j) { last = j; dip = 0 } else { dip += 1; if dip > 8 { break } }
-                j += step
+                j += 1
             }
             return last
         }
         for i in 0..<n where voiced[i] && (i == 0 || !voiced[i - 1]) {
-            let a = min(reach(from: i, step: -1, limit: 20), max(0, i - 3))
-            for k in a..<i { keep[k] = true }
+            var a = i
+            while a > 0, i - a < 15, onset(a - 1) { a -= 1 }
+            // a consonant burst ("t", "k", "p") just before, across its closure: sharp and within 18 dB of speech,
+            // which a breath never is
+            if let burst = stride(from: a - 1, through: max(0, a - 12), by: -1).first(where: { lv[$0] > loud - 18 }) {
+                a = burst
+                while a > 0, a - burst < 3, onset(a - 1) { a -= 1 }
+            }
+            for k in max(0, min(a, i - 1))..<i { keep[k] = true }
         }
         for i in 0..<n where voiced[i] && (i == n - 1 || !voiced[i + 1]) {
-            let b = max(reach(from: i, step: 1, limit: 25), min(n - 1, i + 6))
+            let b = max(after(from: i), min(n - 1, i + 6))
             for k in (i + 1)...max(i + 1, b) where k < n { keep[k] = true }
         }
         // a gap shorter than 60 ms is inside a word or between two run together: leave it
@@ -62,13 +71,30 @@ enum Gaps {
             if j - i < 6 && i > 0 && j < n { for k in i..<j { keep[k] = true } }
             i = j
         }
-        // a voiced blip under 50 ms on its own (a gulp, a click with a ring) isn't speech
+        // a stretch with no voiced sound near speaking level (30 ms of it within 20 dB) is a voiced breath, a hum or a
+        // gulp, unless it sits within 220 ms of real speech (the far end of a word: "ch", a soft "and")
+        var runs: [(a: Int, b: Int, word: Bool)] = []
         i = 0
         while i < n {
             if !keep[i] { i += 1; continue }
             var j = i
             while j < n && keep[j] { j += 1 }
-            if j - i < 5 { for k in i..<j { keep[k] = false } }
+            runs.append((i, j, (i..<j).filter { voiced[$0] && lv[$0] > loud - 20 }.count >= 3))
+            i = j
+        }
+        for (r, run) in runs.enumerated() where !run.word {
+            let near = runs.indices.contains { o in o != r && runs[o].word && (runs[o].b <= run.a ? run.a - runs[o].b : runs[o].a - run.b) <= 22 }
+            if !near || run.b - run.a < 5 { for k in run.a..<run.b { keep[k] = false } }
+        }
+        // trim each stretch's ends back to where it's within 35 dB of speech (room tone and breath noise at its edges)
+        i = 0
+        while i < n {
+            if !keep[i] { i += 1; continue }
+            var j = i
+            while j < n && keep[j] { j += 1 }
+            var a = i, b = j - 1
+            while a < b, lv[a] < loud - 35 { keep[a] = false; a += 1 }
+            while b > a, lv[b] < loud - 35 { keep[b] = false; b -= 1 }
             i = j
         }
         return keep
@@ -144,8 +170,8 @@ enum Gaps {
         let floorG: Float = amount >= 0.995 ? 0 : Float(pow(10, -60 * amount / 20))
         // per frame target, then smoothed: fast to open (before the word, so it's open by its start), slow to close
         var target = mask.map { $0 ? Float(1) : floorG }
-        // open 15 ms early: look ahead
-        for i in 0..<target.count where mask[i] { for k in max(0, i - 2)..<i { target[k] = 1 } }
+        // open 10 ms early (look ahead), so the attack is done by the word's first sound
+        for i in 0..<target.count where mask[i] && i > 0 { target[i - 1] = 1 }
         let n = x.count
         let up = Float(exp(-1 / (0.005 * fs))), down = Float(exp(-1 / (0.025 * fs)))
         var g: Float = 1

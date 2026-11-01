@@ -153,3 +153,13 @@
   picture). Screen captures from a terminal are black without Screen Recording permission.
 - Motion renders run ~3–5 frames/s at 1080p for scenes with camera motion blur (ep1: ~25 min). The editor preview can't be screenshotted from a terminal without Screen Recording permission (WebKit layers come out black); `app` action `board_debug` with `snapshot` writes what the player shows.
 - Booth bundles keep their own player until an edit needs features 2 (then Booth's is copied in).
+
+## Done 2026-10-31 (night): stricter silence between words, 0.1.0 public
+- Public repo github.com/anchoo2kewl/booth, pre-release v0.1.0 with `Booth-0.1.0-arm64.dmg` (`scripts/make-dmg.sh`,
+  ad-hoc signed, Apple silicon, macOS 15+).
+- Gaps (`Audio/Gaps.swift`): before a word the search no longer crosses quiet gaps (only contiguous sound within 28 dB,
+  or a consonant burst within 18 dB across its closure), so the breath before a phrase goes; stretches without 30 ms
+  of voiced sound within 20 dB of speech are dropped unless within 220 ms of real speech (voiced sighs, hums after a
+  phrase); stretch ends trimmed to within 35 dB; 10 ms lookahead. ciso-ep1: nothing audible without a whisper word
+  (before: four voiced breaths after the last line), 32.9 s silent. gap-test passes (220 words).
+- `Processor.version` is part of the process stamp, so a chain change reprocesses takes ("already" no longer sticks).
