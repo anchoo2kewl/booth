@@ -76,11 +76,23 @@ From the command line: `Booth board list|outline|create|new|open|attach|redirect
 
 **0.1.0 is the first beta.** It runs on **macOS 15 or later on Apple silicon (M1 and newer)** only; Intel Macs aren't supported yet.
 
-1. Download `Booth-0.1.0-arm64.dmg` from [Releases](https://github.com/anchoo2kewl/booth/releases), open it and drag **Booth** to **Applications**.
+1. Download the latest Apple silicon DMG from [Releases](https://github.com/anchoo2kewl/booth/releases), open it and drag **Booth** to **Applications**.
 2. The app isn't notarized yet, so the first time, right-click Booth → **Open** → **Open** (or System Settings → Privacy & Security → **Open Anyway**).
 3. For transcription, fit checks and the enhancer, install the helpers ([Homebrew](https://brew.sh) needed): `scripts/install-models.sh` from this repo (whisper-cli, the `base.en` model, deep-filter).
 
 Booth asks for the microphone when you first record, and Stage asks for screen recording and the camera.
+
+## Updates
+
+Install the first update-capable build from the DMG. Booth checks GitHub for a stable release at launch and every hour.
+Click **Install Booth** in the toolbar when an update appears. Choose **Restart to Update** when your work is complete.
+The Booth menu also has **Check for Updates…** and **Automatically Install Updates**. Automatic installation is off by default. Booth applies the downloaded update when it quits.
+
+GitHub Actions builds and tests the Apple silicon DMG and ZIP on main and pull requests.
+Push a higher stable version tag such as `v0.1.1` to publish both files in one release.
+GitHub signs build provenance for both downloads. Verify a download with `gh attestation verify FILE --repo anchoo2kewl/booth`.
+The updater checks the ZIP against the SHA-256 digest from GitHub. It checks the app identifier, version and code signature for integrity. It trusts the GitHub release account for publisher identity.
+These builds do not have Apple notarization.
 
 ## Build
 

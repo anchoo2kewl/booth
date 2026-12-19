@@ -3,6 +3,8 @@ import SwiftUI
 
 struct BoothApp: App {
     @StateObject private var state = AppState()
+    @StateObject private var updates = BoothUpdates()
+    @AppStorage("autoInstallBoothUpdates") private var autoInstall = false
 
     init() {
         NSApplication.shared.setActivationPolicy(.regular)
@@ -15,11 +17,23 @@ struct BoothApp: App {
     var body: some Scene {
         WindowGroup("Booth") {
             RootView()
+                .environmentObject(updates)
+                .onAppear { updates.start() }
                 .environmentObject(state)
                 .frame(minWidth: 1100, minHeight: 720)
                 .onAppear { StageController.shared.app = state }   // Stage's global hotkeys work from launch
         }
         .commands {
+            CommandGroup(after: .appInfo) {
+                if updates.pending != nil {
+                    Button("Restart to Update") { updates.restart(state) }
+                } else {
+                    Button(updates.available == nil ? "Check for Updates…" : "Install Update") {
+                        updates.check(manual: true)
+                    }.disabled(updates.busy)
+                }
+                Toggle("Automatically Install Updates", isOn: $autoInstall)
+            }
             CommandGroup(replacing: .newItem) {
                 Button("New Project…") { state.showNewProject = true }.keyboardShortcut("n")
                 Button("Import Script…") { state.openScriptPanel() }.keyboardShortcut("o")
@@ -80,6 +94,7 @@ extension BoothApp {
 
 /// The window's content: whichever mode is active, with the mode switcher in the toolbar.
 struct RootView: View {
+    @EnvironmentObject var updates: BoothUpdates
     @EnvironmentObject var state: AppState
     @Environment(\.openWindow) private var openWindow
 
@@ -94,6 +109,13 @@ struct RootView: View {
         }
             .toolbar {
                 ToolbarItem(placement: .principal) { ModePicker() }
+                ToolbarItem(placement: .primaryAction) {
+                    if let version = updates.pending?.version {
+                        Button("Restart to Update (\(version))") { updates.restart(state) }
+                    } else if let version = updates.available {
+                        Button("Install Booth \(version)") { updates.check(manual: true) }.disabled(updates.busy)
+                    }
+                }
                 ToolbarItem(placement: .primaryAction) { JobsButton() }
             }
             .sheet(isPresented: $state.showNewProject) { NewProjectSheet().environmentObject(state) }
