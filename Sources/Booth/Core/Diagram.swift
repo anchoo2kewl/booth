@@ -222,7 +222,7 @@ struct Diagram: Codable, Hashable {
         // The closest shape; among shapes the point is equally close to (e.g. inside a group box and next to a
         // node in it), the smallest, so an arrow joins the node rather than the box around it.
         func touch(_ p: CGPoint) -> String? {
-            var best: (String, Double, Double)?
+            var best: (String, CGFloat, CGFloat)?
             for s in shapes where s.type != "text" {
                 let b = s.bounds
                 let dx = max(0, max(b.minX - p.x, p.x - b.maxX)), dy = max(0, max(b.minY - p.y, p.y - b.maxY))

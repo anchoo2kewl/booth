@@ -204,10 +204,12 @@ enum FinishTests {
         let g = Ducker.gain(voice: voice, fs: fs, s: s, blocks: Int(15 * 100)).db
         func at(_ t: Double) -> Double { g[min(g.count - 1, Int(t * 100))] }
         let depth = (700..<900).map { g[$0] }.reduce(0, +) / 200
-        let onset = (500..<g.count).first { g[$0] <= -0.9 * s.depthDb }.map { Double($0) / 100 - 5 } ?? .nan
+        let attackIndex = (500..<g.count).first { g[$0] <= -0.9 * s.depthDb }
+        let onset = attackIndex.map { Double($0) / 100 - 5 } ?? Double.nan
         // The duck starts to release `hold` after the voice ends.
         let relStart = 10 + s.hold
-        let rec = (Int(relStart * 100)..<g.count).first { g[$0] >= -0.1 * s.depthDb }.map { Double($0) / 100 - relStart } ?? .nan
+        let releaseIndex = (Int(relStart * 100)..<g.count).first { g[$0] >= -0.1 * s.depthDb }
+        let rec = releaseIndex.map { Double($0) / 100 - relStart } ?? Double.nan
         info("duck gain: 4.9 s \(f(at(4.9), 1)) dB, 6 s \(f(at(6), 1)), 9 s \(f(at(9), 1)), 10.2 s \(f(at(10.2), 1)), 12 s \(f(at(12), 1))")
         check(abs(depth + s.depthDb) < 1, "ducking depth \(f(depth, 1)) dB (want −\(f(s.depthDb, 0)))")
         check(abs(onset - s.attack) < 0.12, "ducking attack \(f(onset, 2)) s to 90% (want ~\(s.attack))")
@@ -318,7 +320,10 @@ enum FinishTests {
         fs.leveler.enabled = true
         FinishSettings.save(fs, to: &p)
         let musicURL = out.appendingPathComponent("music.wav")
-        let tone = (0..<Int(6 * 48000.0)).map { i in Float(0.3 * sin(2 * .pi * 220 * Double(i) / 48000) * (0.6 + 0.4 * sin(2 * .pi * 0.5 * Double(i) / 48000))) }
+        let tone = (0..<(6 * 48000)).map { i -> Float in
+            let phase = 2 * Double.pi * Double(i) / 48000
+            return Float(0.3 * sin(220 * phase) * (0.6 + 0.4 * sin(0.5 * phase)))
+        }
         try AudioIO.save(AudioBuffer(samples: tone, sampleRate: 48000), to: musicURL, format: .pcm24)
         try Blocking.run { try await AudioFinishing.setMusic(musicURL, in: &p) }
         job.project = p
