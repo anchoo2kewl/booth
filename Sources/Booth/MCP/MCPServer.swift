@@ -37,13 +37,13 @@ enum MCPServer {
             guard id != nil else { continue }   // notifications need no reply
             let meta = params["_meta"] as? [String: Any] ?? [:]
             let stated = meta["io.modelcontextprotocol/protocolVersion"]
-            if let stated, !versions.contains(stated as? String ?? "") {
-                fail(id, -32022, "Unsupported protocol version",
-                     ["supported": versions, "requested": stated as? String ?? "invalid"])
+            if let version = stated as? String, !versions.contains(version) {
+                fail(id, -32022, "Unsupported protocol version", ["supported": versions, "requested": version])
                 continue
             }
-            let modern = stated as? String == stateless || method == "server/discover"
-            if modern, stated == nil || !(meta["io.modelcontextprotocol/clientCapabilities"] is [String: Any]) {
+            let capabilities = meta["io.modelcontextprotocol/clientCapabilities"]
+            let modern = stated as? String == stateless || method == "server/discover" || (stated == nil && capabilities != nil)
+            if (stated != nil && !(stated is String)) || (modern && (stated as? String != stateless || !(capabilities is [String: Any]))) {
                 fail(id, -32602, "The request must state its version and client capabilities")
                 continue
             }
