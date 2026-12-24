@@ -20,6 +20,11 @@ enum MCPServer {
 
     static let budget = 6000
 
+    /// Version 2026-07-28 has no session: each request states its version in `_meta`. Older clients use `initialize`.
+    static let stateless = "2026-07-28"
+    static let versions = [stateless, "2025-11-25", "2025-06-18"]
+    static let serverInfo = ["name": "booth", "version": "0.3.0"]
+
     static func run() {
         setvbuf(stdout, nil, _IOLBF, 0)
         while let line = readLine(strippingNewline: true) {
@@ -30,17 +35,42 @@ enum MCPServer {
             let method = msg["method"] as? String ?? ""
             let params = msg["params"] as? [String: Any] ?? [:]
             guard id != nil else { continue }   // notifications need no reply
+            let meta = params["_meta"] as? [String: Any] ?? [:]
+            let stated = meta["io.modelcontextprotocol/protocolVersion"]
+            if let version = stated as? String, !versions.contains(version) {
+                fail(id, -32022, "Unsupported protocol version", ["supported": versions, "requested": version])
+                continue
+            }
+            let capabilities = meta["io.modelcontextprotocol/clientCapabilities"]
+            let modern = stated as? String == stateless || method == "server/discover" || (stated == nil && capabilities != nil)
+            if (stated != nil && !(stated is String)) || (modern && (stated as? String != stateless || !(capabilities is [String: Any]))) {
+                fail(id, -32602, "The request must state its version and client capabilities")
+                continue
+            }
+            func reply(_ id: Any?, _ result: [String: Any], cache: Bool = false) {
+                var result = result
+                if modern {
+                    result["resultType"] = "complete"
+                    result["_meta"] = ["io.modelcontextprotocol/serverInfo": serverInfo]
+                    if cache { result["ttlMs"] = 300_000; result["cacheScope"] = "private" }
+                }
+                send(["jsonrpc": "2.0", "id": id!, "result": result])
+            }
             switch method {
-            case "initialize":
-                let version = params["protocolVersion"] as? String ?? "2025-06-18"
+            case "server/discover":
+                reply(id, ["supportedVersions": versions, "capabilities": ["tools": [:]],
+                           "instructions": instructions], cache: true)
+            case "initialize" where !modern:
+                let asked = params["protocolVersion"] as? String
+                let version = versions.dropFirst().first { $0 == asked } ?? "2025-06-18"
                 reply(id, ["protocolVersion": version,
                            "capabilities": ["tools": [:]],
-                           "serverInfo": ["name": "booth", "version": "0.3.0"],
+                           "serverInfo": serverInfo,
                            "instructions": instructions])
-            case "ping":
+            case "ping" where !modern:
                 reply(id, [:])
             case "tools/list":
-                reply(id, ["tools": tools])
+                reply(id, ["tools": tools], cache: true)
             case "tools/call":
                 let name = params["name"] as? String ?? ""
                 let args = params["arguments"] as? [String: Any] ?? [:]
@@ -56,7 +86,7 @@ enum MCPServer {
                     reply(id, ["content": [["type": "text", "text": error.localizedDescription]], "isError": true])
                 }
             default:
-                send(["jsonrpc": "2.0", "id": id!, "error": ["code": -32601, "message": "Unknown method \(method)"]])
+                fail(id, -32601, "Unknown method \(method)")
             }
         }
     }
@@ -905,8 +935,10 @@ enum MCPServer {
 
     // MARK: - Plumbing
 
-    static func reply(_ id: Any?, _ result: Any) {
-        send(["jsonrpc": "2.0", "id": id!, "result": result])
+    static func fail(_ id: Any?, _ code: Int, _ message: String, _ data: [String: Any]? = nil) {
+        var error: [String: Any] = ["code": code, "message": message]
+        error["data"] = data
+        send(["jsonrpc": "2.0", "id": id!, "error": error])
     }
 
     static func send(_ obj: [String: Any]) {
