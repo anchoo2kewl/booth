@@ -19,8 +19,8 @@ cases=$(jq -n "[
 ]")
 jq -c 'to_entries[] | {jsonrpc: "2.0", id: .key, method: .value[0], params: {name: "none", _meta: .value[1]}}' <<<"$cases" |
   perl -e "alarm 30; exec @ARGV" "$1" mcp |
-  jq -es --argjson cases "$cases" '
-    (map({key: (.id | numbers | tostring), value: .}) | from_entries) as $replies
+  jq -nRe --argjson cases "$cases" '  # One reply on each line.
+    ([inputs | fromjson] | map({key: (.id | numbers | tostring), value: .}) | from_entries) as $replies
     | [$cases | to_entries[] | .value as [$method, $meta, $code] | $replies[.key | tostring] as $reply
       | select($reply == null or $reply.error.code != $code
           or ($code == null and (($reply.result | type) != "object" or ($reply.result.resultType == "complete") != ($meta | length == 2))))
