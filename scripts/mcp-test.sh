@@ -18,11 +18,11 @@ cases=$(jq -n "[
   [\"tools/call\", {\"io.modelcontextprotocol/protocolVersion\":\"1900-01-01\"}, -32022]
 ]")
 jq -c 'to_entries[] | {jsonrpc: "2.0", id: .key, method: .value[0], params: {name: "none", _meta: .value[1]}}' <<<"$cases" |
-  "$1" mcp |
+  perl -e "alarm 30; exec @ARGV" "$1" mcp |
   jq -es --argjson cases "$cases" '
     (map({key: (.id | tostring), value: .}) | from_entries) as $replies
     | [$cases | to_entries[] | .value as [$method, $meta, $code] | $replies[.key | tostring] as $reply
       | select($reply == null or $reply.error.code != $code
-          or ($code == null and ($reply.result.resultType == "complete") != ($meta | length == 2)))
+          or ($code == null and (($reply.result | type) != "object" or ($reply.result.resultType == "complete") != ($meta | length == 2))))
       | {$method, $meta, $reply}]
     | if . == [] then "MCP: \($cases | length) checks pass" else (tostring | halt_error(1)) end'
